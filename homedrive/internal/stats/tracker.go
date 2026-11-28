@@ -61,6 +61,7 @@ type Tracker struct {
 	buckets   map[time.Time]*bucket
 	fine      fineRing  // 1m/5m windows, memory only
 	since     time.Time // when the counters started covering (see Load)
+	born      time.Time // when this process started recording (bounds the fine ring)
 	dirty     map[time.Time]struct{}
 	metaDirty bool
 
@@ -83,6 +84,7 @@ func New(cfg Config) *Tracker {
 	return &Tracker{
 		cfg:     cfg,
 		since:   cfg.Now(),
+		born:    cfg.Now(),
 		buckets: make(map[time.Time]*bucket),
 		dirty:   make(map[time.Time]struct{}),
 	}
@@ -224,14 +226,14 @@ func (t *Tracker) RecordLocalTree(files int, bytes int64, at time.Time) {
 func (t *Tracker) Snapshot(now time.Time) Snapshot {
 	if t == nil {
 		counts := sumWindows(nil, now)
-		return Snapshot{Counts: counts, Throughput: throughput(counts, &fineRing{}, now, now)}
+		return Snapshot{Counts: counts, Throughput: throughput(counts, &fineRing{}, now, now, now)}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	counts := sumWindows(t.buckets, now)
 	s := Snapshot{
 		Counts:       counts,
-		Throughput:   throughput(counts, &t.fine, t.since, now),
+		Throughput:   throughput(counts, &t.fine, t.since, t.born, now),
 		LastPush:     t.lastPush,
 		LastPull:     t.lastPull,
 		LastPoll:     t.lastPoll,

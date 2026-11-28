@@ -195,6 +195,50 @@ func TestThroughput_RestartKeepsCoverage(t *testing.T) {
 	}
 }
 
+func TestThroughput_FineCoverageRestartsWithProcess(t *testing.T) {
+	tests := []struct {
+		name        string
+		sinceAge    time.Duration // age of the persisted stats.since at restart
+		afterStart  time.Duration // snapshot time after the restart
+		wantCovered map[string]int64
+	}{
+		{"old_store_5s_after_restart", 48 * time.Hour, 5 * time.Second,
+			map[string]int64{"1m": 5, "5m": 5, "1h": 3600, "24h": 86400, "7d": 172805}},
+		{"old_store_90s_after_restart", 48 * time.Hour, 90 * time.Second,
+			map[string]int64{"1m": 60, "5m": 90, "1h": 3600, "24h": 86400, "7d": 172890}},
+		{"young_store_1h_up_bound_by_since", 3 * time.Second, 5 * time.Second,
+			map[string]int64{"1m": 5, "5m": 5, "1h": 8, "24h": 8, "7d": 8}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "j.db")
+			c := &clock{t0}
+			j := newJournal(t, path)
+			defer func() { _ = j.Close() }()
+			since := t0.Add(-tc.sinceAge)
+			meta := map[string]string{metaSince: since.Format(time.RFC3339Nano)}
+			if err := j.SaveStats(nil, "", meta); err != nil {
+				t.Fatal(err)
+			}
+			tr := New(Config{Store: j, Now: c.now}) // process start = t0
+			if err := tr.Load(); err != nil {
+				t.Fatal(err)
+			}
+			c.t = t0.Add(tc.afterStart)
+			up(tr, c.t, 500)
+			tp := tr.Snapshot(c.t).Throughput
+			for w, want := range tc.wantCovered {
+				if tp[w].CoveredS != want {
+					t.Errorf("%s covered_s = %d, want %d", w, tp[w].CoveredS, want)
+				}
+			}
+			if r := tp["1m"].RateUpBps; r == nil || *r != 500/float64(tc.wantCovered["1m"]) {
+				t.Errorf("1m rate_up = %v, want %v", r, 500/float64(tc.wantCovered["1m"]))
+			}
+		})
+	}
+}
+
 func TestThroughput_LegacyStoreUsesOldestBucket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "j.db")
 	c := &clock{t0}

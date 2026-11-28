@@ -39,7 +39,8 @@ type fineSlot struct {
 }
 
 // fineRing is a fixed-size in-memory ring of transfer counters. It is not
-// persisted: Tracker.since (and so covered_s) makes a fresh start honest.
+// persisted: it starts empty with every process, so the 1m and 5m coverage
+// is bounded by the process start (Tracker.born), not by the persisted since.
 // Callers hold Tracker.mu.
 type fineRing [fineSlots]fineSlot
 
@@ -103,19 +104,25 @@ func covered(window time.Duration, since, now time.Time) time.Duration {
 }
 
 // throughput builds the five-window figures. counts holds the 1h/24h/7d
-// sums from the persisted buckets; the 1m/5m sums come from the fine ring.
-func throughput(counts map[string]homedrive.Counts, ring *fineRing, since, now time.Time) map[string]homedrive.Throughput {
+// sums from the persisted buckets (covered since the store's first start);
+// the 1m/5m sums come from the fine ring, which only covers the time since
+// this process started recording: max(since, born).
+func throughput(counts map[string]homedrive.Counts, ring *fineRing, since, born, now time.Time) map[string]homedrive.Throughput {
 	out := make(map[string]homedrive.Throughput, len(fineWindows)+len(windows))
-	add := func(name string, dur time.Duration, c homedrive.Counts) {
+	fineSince := since
+	if born.After(fineSince) {
+		fineSince = born
+	}
+	add := func(name string, dur time.Duration, from time.Time, c homedrive.Counts) {
 		out[name] = homedrive.NewThroughput(int64(dur/time.Second),
-			int64(covered(dur, since, now)/time.Second),
+			int64(covered(dur, from, now)/time.Second),
 			c.BytesUp, c.BytesDown, c.FilesUp, c.FilesDown)
 	}
 	for _, w := range fineWindows {
-		add(w.name, w.dur, ring.sum(now, int64(w.dur/FineSlotSize)))
+		add(w.name, w.dur, fineSince, ring.sum(now, int64(w.dur/FineSlotSize)))
 	}
 	for _, w := range windows {
-		add(w.name, w.dur, counts[w.name])
+		add(w.name, w.dur, since, counts[w.name])
 	}
 	return out
 }
