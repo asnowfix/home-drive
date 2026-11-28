@@ -16,8 +16,6 @@ import (
 	"github.com/asnowfix/home-drive/homedrive/pkg/homedrive"
 )
 
-func ptr(f float64) *float64 { return &f }
-
 // sampleStatus is a deterministic /status document: uploads in every
 // window, downloads only in the longer ones (so "no data" shows up).
 func sampleStatus() httpctl.StatusInfo {

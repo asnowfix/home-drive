@@ -60,13 +60,13 @@ func writeThroughputText(b *strings.Builder, tp map[string]homedrive.Throughput)
 	}
 	b.WriteString("throughput:\n")
 	tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  WINDOW\tCOVERED\tUP\tUP FILES\tUP RATE\tDOWN\tDOWN FILES\tDOWN RATE")
+	_, _ = fmt.Fprintln(tw, "  WINDOW\tCOVERED\tUP\tUP FILES\tUP RATE\tDOWN\tDOWN FILES\tDOWN RATE")
 	for _, name := range throughputWindows {
 		v, ok := tp[name]
 		if !ok {
 			continue
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\n", name,
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\n", name,
 			(time.Duration(v.CoveredS) * time.Second).String(),
 			humanBytes(v.BytesUp), v.FilesUp, humanRate(v.RateUpBps),
 			humanBytes(v.BytesDown), v.FilesDown, humanRate(v.RateDownBps))
