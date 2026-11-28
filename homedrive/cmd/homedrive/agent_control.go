@@ -167,6 +167,7 @@ func (a *Agent) Status(ctx context.Context) (httpctl.StatusInfo, error) {
 		BytesDown24h:  c24.BytesDown,
 		DryRun:        a.reloadedDryRun.Load(),
 		UptimeSeconds: int64(time.Since(a.startTime).Seconds()),
+		Throughput:    snap.Throughput,
 
 		BisyncDeleteBlocked: a.bisyncDeleteBlock(),
 		LocalRootBlocked:    rootBlock,

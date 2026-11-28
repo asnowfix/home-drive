@@ -5,6 +5,8 @@ package http
 import (
 	"context"
 	"errors"
+
+	"github.com/asnowfix/home-drive/homedrive/pkg/homedrive"
 )
 
 // StatusInfo holds the current agent state returned by GET /status.
@@ -21,6 +23,11 @@ type StatusInfo struct {
 	BytesDown24h  int64  `json:"bytes_down_24h"`
 	DryRun        bool   `json:"dry_run"`
 	UptimeSeconds int64  `json:"uptime_seconds"`
+
+	// Throughput holds the sliding windows 1m, 5m, 1h, 24h and 7d with
+	// bytes, files and average rates (status-v2.md §5.3, schema 2.2). The
+	// same type as the MQTT status document.
+	Throughput map[string]homedrive.Throughput `json:"throughput"`
 
 	// BisyncDeleteBlocked is set while the bisync mass-deletion guard is
 	// vetoing the deletions of the last run that planned any (issue #156).

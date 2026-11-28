@@ -190,7 +190,7 @@ exits non-zero as it does today. Each crash-loop attempt, one per 60s with `Rest
 leaves a visible trace: a new `started_at`, `counts.*.starts` rising, and `last_error`. Today an
 OAuth rejection exits before MQTT even connects.
 
-### 5.3 Topic and payload: status schema 2.1
+### 5.3 Topic and payload: status schema 2.2
 
 Topic `homedrive/<host>/<user>/status`, QoS 1, **retain=true**, every `mqtt.publish_interval`
 (default 30s). It is also published immediately on start, on clean shutdown (after the final stats flush), and on `/reload`; the error-exit publish is #142.
@@ -203,7 +203,7 @@ alerting, **N** = nice to have and safe to cut.
 
 | Field | Type / unit | Semantics | Tag |
 |---|---|---|---|
-| `schema` | string `"2.1"` | `major.minor` of this contract. 2.0 had no `guards`; 2.1 is additive (see §12). | A |
+| `schema` | string `"2.2"` | `major.minor` of this contract. 2.0 had no `guards`; 2.1 added `guards`; 2.2 added `pending_down` and `throughput`. Every step is additive (see §12). | A |
 | `ts` | timestamp | When this document was built | A |
 | `publish_interval_s` | int, s | **Always present and > 0** (a zero or unset `mqtt.publish_interval` publishes as 30). So consumers derive staleness instead of hard-coding it. | A |
 | `version` | string | Binary version (ldflags) | P |
@@ -212,11 +212,13 @@ alerting, **N** = nice to have and safe to cut.
 | `uptime_s` | int, s | `ts - started_at`. Redundant, kept for display. | N |
 | `dry_run` | bool | Live value after `/reload` | P |
 | `pending_up` | int | Push queue depth (`len(pushEvents)+len(pushRenames)`) | P |
+| `pending_down` | int | Added in 2.2. Download queue depth, **always 0 today**: pull applies each Changes API page synchronously, so there is no queue (agent_control.go). It is reported so consumers can chart both directions; it becomes meaningful only if a pull queue is ever introduced. | N |
 | `last_push` | timestamp/null | Last **successful** push-side remote mutation (upload, delete, dir rename). Persisted. | P |
 | `last_pull` | timestamp/null | Last **successful** pull-side local mutation (download, delete). Persisted. | P |
 | `last_activity` | timestamp/null | `max(last_push, last_pull)` | P |
 | `last_poll` | timestamp/null | Last successful Changes API poll, even with 0 changes. This is today's HTTP `last_pull`. | A |
 | `counts` | object | Keys `"1h"`, `"24h"`, `"7d"`. Each holds `files_up, files_down, bytes_up, bytes_down, errors, errors_up, errors_down, conflicts, starts` (ints; bytes in B). `errors` is the total of final failures; `errors_up` (push side: upload, delete, dir rename) and `errors_down` (pull side: download, delete, Changes API poll) split it by direction, so steady push failures are not masked by interleaved pull successes. A failure with no direction (a failed bisync pass, conflict resolution) counts in `errors` only. All three windows are always present. Conflict handling (pull or bisync) counts in `conflicts` only: a file transferred while resolving one is not added to `files_*` / `bytes_*`. Windows are aligned to 5-min buckets, so they are accurate to 5 min. | P (files, bytes), A (errors, starts) |
+| `throughput` | object | Added in 2.2; **always present**. Keys `"1m"`, `"5m"`, `"1h"`, `"24h"`, `"7d"` (all five always). Each holds `window_s` (nominal window, s), `covered_s` (s actually covered, see below), `bytes_up`, `bytes_down`, `files_up`, `files_down` (ints) and `rate_up_bps`, `rate_down_bps` (number of B/s, or **null**). A rate is `bytes / covered_s`. It is `null` when nothing moved in that direction in the window (no files and no bytes) or when `covered_s` is 0; a window with transfers has a number, however small, and a window with only zero-byte files has `0`. `1h`, `24h` and `7d` repeat the sums of `counts` (same source). `1m` and `5m` come from an in-memory ring of 10 s slots (31 slots, 1240 B, not persisted), so they are accurate to 10 s, are empty after a restart and their `covered_s` restarts with the process. | P |
 | `last_error` | object/null | `{ts, op, message}`: the last final failure, persisted. `op` is one of the `Outcome.Op` values or `startup`. `message` is truncated to 256 bytes. | A |
 | `auth` | object | `{state, last_refresh_ok, last_refresh_error:{ts,message}\|null}`. `state` is one of `ok`, `unknown`, `client_missing`, `client_misconfigured`, `token_invalid`, `refresh_failing`. | A |
 | `bisync` | object/null | `{at, result:"ok"\|"error", duration_ms, files_changed, error}` for the last completed pass. `files_changed` is pushed + pulled + deleted files, the same figure as `files_changed` in the `bisync.completed` event of that pass. `error` is the one exception to "absent is null": the key is omitted when `result` is `ok`. Persisted. | P; A (safety net) |
@@ -224,8 +226,12 @@ alerting, **N** = nice to have and safe to cut.
 | `guards` | object | Added in 2.1; **always present**. `{local_root, bisync_deletes}`, each `null` when its guard is not blocking. `local_root` is `{reason, since}` with `reason` one of `missing`, `marker_missing`, `identity_mismatch`, `unreadable` (the agent also reports `state:"root_blocked"`). `bisync_deletes` is `{reason, planned, threshold, since}` with `reason` one of `threshold`, `empty_local`, `empty_remote`: bisync held back `planned` deletions because the limit was `threshold` (0 for an empty side); released with `homedrive ctl allow-deletes` (#156). Codes and counts only: never a path, a file name or an error message. A blocked guard is an alert condition; it clears on its own (root) or when the next pass is released or finds nothing to veto (deletes). | A |
 | `quota_used_pct` | number/null | Drive usage, cached and refreshed at most every 5 min. **Never** a live call per tick. Today's HTTP path makes a live call (agent_control.go:122-128). | P |
 
+**Throughput coverage (`covered_s`).** `covered_s = min(window_s, now - since)`, where `since` is the instant the counters started covering: the first start of this state store, persisted once in the Bolt meta row `stats.since` (the 5-minute bucket format is unchanged). A store from before 2.2 has no such row, so the oldest persisted bucket stands in on the first load. `since` is **not** the process start, so a restart does not make a 24h rate look artificially fresh: the 1h, 24h and 7d rates after a restart still divide by the true covered time. Downtime counts as covered, so a rate is an average over wall-clock time, not over uptime. Consequence: an agent that has run for 3 hours has `covered_s` of 10800 for `24h` and `7d`, and a rate is not diluted by the 21 hours that never happened. `1m` and `5m` are different: their ring is in memory and empty at every process start, so their coverage is bounded by `max(since, process start)`. Their `covered_s` restarts from 0 with the process, while `1h`, `24h` and `7d` keep the persisted `since`. A clock step back that puts `since` in the future yields `covered_s` 0 and null rates until it catches up.
+
+**Throughput wire shape.** A separate `throughput` object was chosen over extending `counts` with `1m`/`5m` keys because `counts` also carries errors, conflicts and starts, which the fine ring does not track, and this document promises `counts` always holds exactly three windows. Home Assistant templates read `value_json.throughput['5m'].rate_up_bps` directly, and treat `null` as unavailable. The cost is that bytes and files for 1h/24h/7d appear in both objects.
+
 **Deliberately not added:**
-- `pending_down`: always 0, because pull is synchronous (agent_control.go:107).
+- A real download queue: `pending_down` is reported but stays 0 (see the table).
 - Flat `conflicts_24h` / `bytes_*_24h`: superseded by `counts`.
 - Host and user in the payload: already in the topic.
 - MQTT publish error count.
@@ -234,7 +240,7 @@ alerting, **N** = nice to have and safe to cut.
 Size: about 1.3–1.6 KB of JSON, so about 4.5 MB/day on the LAN. Build cost: summing 2016
 buckets × 7 ints, at most a few microseconds.
 
-**HTTP `/status`** keeps its v1 field names. It fills `conflicts_24h`, `bytes_up_24h` and
+**HTTP `/status`** keeps its v1 field names and, since 2.2, carries the same `throughput` object (one Go type, `homedrive.Throughput`, serves both). It fills `conflicts_24h`, `bytes_up_24h` and
 `bytes_down_24h` from `counts["24h"]`, and `last_push` / `last_pull` from the tracker, which fixes
 (a) and (c) for `homedrive ctl status`. **Behaviour change:** `last_pull` now means last pull-side
 mutation; the old meaning moves to the new `last_poll` field.
@@ -388,7 +394,7 @@ Tests (table-driven `TestXxx_Case`, one `_test.go` per file, injectable clock):
 - `rcloneclient`: the notifying TokenSource against an httptest token endpoint (ok and
   `invalid_grant`).
 - `mqtt`: embedded mochi-mqtt on `127.0.0.1:0`. Assert one retained `…/status` JSON with
-  `schema:"2.1"` per tick and all timestamps ending in `Z`. Assert startup succeeds with the
+  `schema:"2.2"` per tick and all timestamps ending in `Z`. Assert startup succeeds with the
   broker down and status arrives once it comes up.
 - `cmd/homedrive`: with fake remote and journal, `Status()` 24h fields equal the tracker counts;
   a startup OAuth failure publishes `state:"error"` before returning the error.
@@ -454,6 +460,8 @@ was bumped and a consumer built against 2.0 keeps working. `GET /status` is unch
 Consumers: alert on `guards.local_root != null` and on `guards.bisync_deletes != null`
 (both mean sync is deliberately not making progress and needs a human).
 
+**Schema 2.2 (#195).** Additive: `pending_down` and the `throughput` object (sliding windows 1m, 5m, 1h, 24h, 7d with average rates). `homedrive ctl status` also moved from a log line on stderr to a document on stdout (`--format text|json|yaml`). If #192 (2.3) lands first, this renumbers to 2.4.
+
 The example documents below are also shipped as fixtures in
 `homedrive/pkg/homedrive/testdata/status-*.json`, which myhome can pin a test against.
 
@@ -461,7 +469,7 @@ The example documents below are also shipped as fixtures in
 
 ```json
 {
-  "schema": "2.1",
+  "schema": "2.2",
   "ts": "2026-11-15T12:33:13Z",
   "publish_interval_s": 30,
   "version": "v0.1.3",
@@ -470,6 +478,7 @@ The example documents below are also shipped as fixtures in
   "uptime_s": 16391,
   "dry_run": false,
   "pending_up": 0,
+  "pending_down": 0,
   "last_push": "2026-11-15T12:20:41Z",
   "last_pull": "2026-11-15T11:58:09Z",
   "last_activity": "2026-11-15T12:20:41Z",
@@ -509,6 +518,58 @@ The example documents below are also shipped as fixtures in
       "starts": 3
     }
   },
+  "throughput": {
+    "1m": {
+      "window_s": 60,
+      "covered_s": 60,
+      "bytes_up": 262144,
+      "bytes_down": 0,
+      "files_up": 1,
+      "files_down": 0,
+      "rate_up_bps": 4369.066666666667,
+      "rate_down_bps": null
+    },
+    "5m": {
+      "window_s": 300,
+      "covered_s": 300,
+      "bytes_up": 1048576,
+      "bytes_down": 0,
+      "files_up": 3,
+      "files_down": 0,
+      "rate_up_bps": 3495.2533333333336,
+      "rate_down_bps": null
+    },
+    "1h": {
+      "window_s": 3600,
+      "covered_s": 3600,
+      "bytes_up": 1048576,
+      "bytes_down": 0,
+      "files_up": 3,
+      "files_down": 0,
+      "rate_up_bps": 291.2711111111111,
+      "rate_down_bps": null
+    },
+    "24h": {
+      "window_s": 86400,
+      "covered_s": 16391,
+      "bytes_up": 73400320,
+      "bytes_down": 125829120,
+      "files_up": 41,
+      "files_down": 6,
+      "rate_up_bps": 4478.086754926484,
+      "rate_down_bps": 7676.720151302544
+    },
+    "7d": {
+      "window_s": 604800,
+      "covered_s": 16391,
+      "bytes_up": 512000000,
+      "bytes_down": 900000000,
+      "files_up": 290,
+      "files_down": 52,
+      "rate_up_bps": 31236.65426148496,
+      "rate_down_bps": 54908.181319016534
+    }
+  },
   "last_error": {
     "ts": "2026-11-13T03:11:50Z",
     "op": "push",
@@ -537,7 +598,7 @@ The example documents below are also shipped as fixtures in
 
 ```json
 {
-  "schema": "2.1",
+  "schema": "2.2",
   "ts": "2026-11-15T12:40:00Z",
   "publish_interval_s": 30,
   "version": "v0.1.3",
@@ -546,6 +607,7 @@ The example documents below are also shipped as fixtures in
   "uptime_s": 2,
   "dry_run": false,
   "pending_up": 0,
+  "pending_down": 0,
   "last_push": null,
   "last_pull": null,
   "last_activity": null,
@@ -585,6 +647,58 @@ The example documents below are also shipped as fixtures in
       "starts": 40
     }
   },
+  "throughput": {
+    "1m": {
+      "window_s": 60,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "5m": {
+      "window_s": 300,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "1h": {
+      "window_s": 3600,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "24h": {
+      "window_s": 86400,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "7d": {
+      "window_s": 604800,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    }
+  },
   "last_error": {
     "ts": "2026-11-15T12:40:00Z",
     "op": "startup",
@@ -604,7 +718,7 @@ The example documents below are also shipped as fixtures in
 
 ```json
 {
-  "schema": "2.1",
+  "schema": "2.2",
   "ts": "2026-11-15T12:45:00Z",
   "publish_interval_s": 30,
   "version": "v0.1.3",
@@ -613,6 +727,7 @@ The example documents below are also shipped as fixtures in
   "uptime_s": 16391,
   "dry_run": false,
   "pending_up": 0,
+  "pending_down": 0,
   "last_push": "2026-11-15T12:20:41Z",
   "last_pull": "2026-11-15T11:58:09Z",
   "last_activity": "2026-11-15T12:20:41Z",
@@ -650,6 +765,58 @@ The example documents below are also shipped as fixtures in
       "errors_down": 1,
       "conflicts": 2,
       "starts": 3
+    }
+  },
+  "throughput": {
+    "1m": {
+      "window_s": 60,
+      "covered_s": 60,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "5m": {
+      "window_s": 300,
+      "covered_s": 300,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "1h": {
+      "window_s": 3600,
+      "covered_s": 3600,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "24h": {
+      "window_s": 86400,
+      "covered_s": 16391,
+      "bytes_up": 73400320,
+      "bytes_down": 125829120,
+      "files_up": 41,
+      "files_down": 6,
+      "rate_up_bps": 4478.086754926484,
+      "rate_down_bps": 7676.720151302544
+    },
+    "7d": {
+      "window_s": 604800,
+      "covered_s": 16391,
+      "bytes_up": 512000000,
+      "bytes_down": 900000000,
+      "files_up": 290,
+      "files_down": 52,
+      "rate_up_bps": 31236.65426148496,
+      "rate_down_bps": 54908.181319016534
     }
   },
   "last_error": {

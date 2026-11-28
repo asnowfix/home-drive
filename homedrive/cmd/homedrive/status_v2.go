@@ -131,11 +131,13 @@ func (a *Agent) buildStatusV2(now time.Time) homedrive.StatusV2 {
 		UptimeS:      uptime,
 		DryRun:       a.reloadedDryRun.Load(),
 		PendingUp:    len(a.pushEvents) + len(a.pushRenames),
+		PendingDown:  0, // pull applies each Changes API page synchronously; no queue
 		LastPush:     homedrive.TS(snap.LastPush),
 		LastPull:     homedrive.TS(snap.LastPull),
 		LastActivity: homedrive.TS(snap.LastActivity),
 		LastPoll:     homedrive.TS(snap.LastPoll),
 		Counts:       snap.Counts,
+		Throughput:   snap.Throughput,
 		LastError:    snap.LastError,
 		Bisync:       snap.Bisync,
 		Local:        snap.Local,
