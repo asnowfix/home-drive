@@ -318,6 +318,9 @@ func TestAgent_Status_Reports24hCounters(t *testing.T) {
 	if info.LastPull == "" || info.LastPush == "" {
 		t.Errorf("last_pull/last_push should come from the tracker: %+v", info)
 	}
+	if len(info.Throughput) != 5 || info.Throughput["24h"].BytesDown != 20<<20 || info.Throughput["1m"].FilesUp != 1 {
+		t.Errorf("throughput = %+v", info.Throughput)
+	}
 }
 
 func TestParseLogLevel_Cases(t *testing.T) {
