@@ -144,13 +144,18 @@ func newCtlCmd() *cobra.Command {
 }
 
 func newCtlStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show agent status",
+		Long: "Show agent status on stdout. The default format is text on a " +
+			"terminal and json when stdout is piped or redirected.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return ctlRunStatus(cmd)
 		},
 	}
+	cmd.Flags().String("format", "",
+		"output format: text, json or yaml (default: text on a terminal, json otherwise)")
+	return cmd
 }
 
 func newCtlPauseCmd() *cobra.Command {

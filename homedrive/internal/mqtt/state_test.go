@@ -21,6 +21,13 @@ func testSnapshot() homedrive.StatusV2 {
 		StartedAt: homedrive.Timestamp{Time: now.Add(-time.Hour)},
 		LastPull:  homedrive.TS(pull),
 		Counts:    map[string]homedrive.Counts{homedrive.Window24h: {BytesDown: 42}},
+		Throughput: map[string]homedrive.Throughput{
+			homedrive.Window1m:  homedrive.NewThroughput(60, 60, 0, 0, 0, 0),
+			homedrive.Window5m:  homedrive.NewThroughput(300, 300, 0, 0, 0, 0),
+			homedrive.Window1h:  homedrive.NewThroughput(3600, 3600, 0, 0, 0, 0),
+			homedrive.Window24h: homedrive.NewThroughput(86400, 3600, 0, 42, 0, 1),
+			homedrive.Window7d:  homedrive.NewThroughput(604800, 3600, 0, 42, 0, 1),
+		},
 	}
 }
 
@@ -58,7 +65,7 @@ func TestStatePublisher_PublishOnceRetained(t *testing.T) {
 				var schema string
 				_ = json.Unmarshal(raw["schema"], &schema)
 				if schema != homedrive.StatusSchema {
-					t.Errorf("schema = %q, want 2.1", schema)
+					t.Errorf("schema = %q, want %s", schema, homedrive.StatusSchema)
 				}
 				var secs int
 				_ = json.Unmarshal(raw["publish_interval_s"], &secs)
@@ -74,6 +81,13 @@ func TestStatePublisher_PublishOnceRetained(t *testing.T) {
 				}
 				if string(raw["last_push"]) != "null" {
 					t.Errorf("last_push = %s, want null", raw["last_push"])
+				}
+				if string(raw["pending_down"]) != "0" {
+					t.Errorf("pending_down = %s, want 0", raw["pending_down"])
+				}
+				var tp map[string]homedrive.Throughput
+				if err := json.Unmarshal(raw["throughput"], &tp); err != nil || len(tp) != 5 {
+					t.Errorf("throughput = %s (%v), want the five windows", raw["throughput"], err)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("no retained status received")

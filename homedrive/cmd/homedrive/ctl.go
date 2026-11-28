@@ -68,42 +68,6 @@ func ctlEffectiveTimeout(cmd *cobra.Command, cfgTimeout time.Duration) time.Dura
 	return defaultCtlHTTPTimeout
 }
 
-// ctlRunStatus calls GET /status and logs the agent's real state.
-func ctlRunStatus(cmd *cobra.Command) error {
-	addr, token, cfgTimeout := ctlTarget(ctlConfigPath(cmd))
-	timeout := ctlEffectiveTimeout(cmd, cfgTimeout)
-
-	var info httpctl.StatusInfo
-	if err := ctlDo(cmd.Context(), http.MethodGet, addr, token, timeout, "/status", &info); err != nil {
-		return err
-	}
-
-	slog.Info("agent status",
-		"state", info.State,
-		"version", info.Version,
-		"pending_up", info.PendingUp,
-		"pending_down", info.PendingDown,
-		"last_push", info.LastPush,
-		"last_pull", info.LastPull,
-		"quota_used_pct", info.QuotaUsedPct,
-		"conflicts_24h", info.Conflicts24h,
-		"dry_run", info.DryRun,
-		"uptime_seconds", info.UptimeSeconds,
-	)
-	if blk := info.BisyncDeleteBlocked; blk != nil {
-		slog.Warn("bisync deletions blocked by the mass-deletion guard; "+
-			"run `ctl allow-deletes` then `ctl resync` to allow them once",
-			"planned", blk.Planned, "threshold", blk.Threshold,
-			"reason", blk.Reason, "since", blk.Since)
-	}
-	if blk := info.LocalRootBlocked; blk != nil {
-		slog.Error("pulls, pushes and bisync paused: local_root is not the synced tree; "+
-			"they resume by themselves once it is back",
-			"reason", blk.Reason, "detail", blk.Detail, "since", blk.Since)
-	}
-	return nil
-}
-
 // ctlRunAction calls POST /<action> (pause, resume, or resync) and logs
 // the agent's real response.
 func ctlRunAction(cmd *cobra.Command, action string) error {

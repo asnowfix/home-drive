@@ -16,6 +16,10 @@ const (
 	metaLastError = "stats.last.error"
 	metaBisync    = "stats.last.bisync"
 	metaLocal     = "stats.last.local"
+	// metaSince is when the counters started covering (first run of a
+	// version that records it); see Load. Only a meta row: the bucket
+	// format is unchanged.
+	metaSince = "stats.since"
 )
 
 // Flush writes every dirty bucket and the meta values in one Bolt
@@ -82,7 +86,7 @@ func (t *Tracker) prepareFlush() (puts map[string][]byte, starts []time.Time, me
 
 // encodeMeta renders the non-bucket state. Callers hold t.mu.
 func (t *Tracker) encodeMeta() (map[string]string, error) {
-	meta := map[string]string{}
+	meta := map[string]string{metaSince: t.since.UTC().Format(time.RFC3339Nano)}
 	for key, ts := range map[string]time.Time{
 		metaLastPush: t.lastPush, metaLastPull: t.lastPull, metaLastPoll: t.lastPoll,
 	} {
@@ -141,6 +145,7 @@ func (t *Tracker) Load() error {
 	t.lastPush = parseMetaTime(meta[metaLastPush])
 	t.lastPull = parseMetaTime(meta[metaLastPull])
 	t.lastPoll = parseMetaTime(meta[metaLastPoll])
+	t.restoreSince(parseMetaTime(meta[metaSince]))
 	t.lastErr = decodeMeta[homedrive.LastError](meta[metaLastError])
 	t.bisync = decodeMeta[homedrive.BisyncInfo](meta[metaBisync])
 	t.local = decodeMeta[homedrive.LocalInfo](meta[metaLocal])
@@ -164,4 +169,31 @@ func decodeMeta[T any](s string) *T {
 		return nil
 	}
 	return &v
+}
+
+// restoreSince sets the instant the counters started covering, which bounds
+// covered_s. It is persisted on first use so it survives restarts and is
+// the first ever start of the store, not of the process. Without a stored
+// value (a store from before 2.3) the oldest persisted bucket stands in,
+// else now. A stored value in the future (clock step) is clamped to now.
+// Downtime counts as covered: rates are averages over wall-clock time.
+// Callers hold t.mu.
+func (t *Tracker) restoreSince(stored time.Time) {
+	now := t.cfg.Now()
+	switch {
+	case !stored.IsZero():
+		t.since = stored
+	default:
+		t.since = now
+		for start := range t.buckets {
+			if start.Before(t.since) {
+				t.since = start
+			}
+		}
+		t.metaDirty = true
+	}
+	if t.since.After(now) {
+		t.since = now
+		t.metaDirty = true
+	}
 }
