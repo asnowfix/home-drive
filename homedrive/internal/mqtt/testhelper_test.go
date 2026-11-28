@@ -3,7 +3,9 @@ package mqtt
 import (
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	mochi "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
@@ -92,4 +94,30 @@ func subscribeInlineWithTopic(t *testing.T, srv *mochi.Server, filter string) <-
 type receivedMsg struct {
 	topic   string
 	payload []byte
+}
+
+// closeBrokerQuiesced stops an embedded mochi broker only after every client
+// session has gone, so Server.Close cannot overlap a live or connecting
+// session. mochi v2.7.9 is unsafe in that overlap, in two ways:
+//
+//   - attachClient calls ClientsWg.Add(1) from the accept goroutine, while
+//     Server.Close calls ClientsWg.Wait() on the same group. An Add racing a
+//     Wait is a WaitGroup misuse and trips -race (issue #198).
+//   - Clients.GetByListener read-locks and then calls Clients.Len, which
+//     read-locks again. If a disconnecting client's Clients.Delete queues a
+//     writer in between, both deadlock (the 600 s hang of issue #91).
+//
+// Callers must stop their own clients first; this helper then waits (bounded)
+// for the broker to observe the disconnects before closing it.
+func closeBrokerQuiesced(t *testing.T, srv *mochi.Server) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.Clients.Len() > 0 || atomic.LoadInt64(&srv.Info.ClientsConnected) > 0 {
+		if time.Now().After(deadline) {
+			t.Errorf("broker still has %d client(s) after 5s; closing anyway", srv.Clients.Len())
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = srv.Close()
 }
