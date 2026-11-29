@@ -38,6 +38,26 @@ type StatusInfo struct {
 	// because local_root is missing or is not the synced tree (issue #170);
 	// State is then "root_blocked".
 	LocalRootBlocked *RootBlock `json:"local_root_blocked,omitempty"`
+
+	// SkippedSymlinks is the number of symlinks in local_root skipped
+	// because they are never synced (issue #191); omitted when zero. Under
+	// status v2 it maps to guards.skipped_symlinks.
+	SkippedSymlinks int `json:"skipped_symlinks,omitempty"`
+
+	// CopyResolvedLinks is the effective symlinks.copy_resolved_links list
+	// (machine-local opt-in, issue #191) and CopyResolvedLinksCount its
+	// length; both omitted when the list is empty (the default).
+	CopyResolvedLinks      []string `json:"copy_resolved_links,omitempty"`
+	CopyResolvedLinksCount int      `json:"copy_resolved_links_count,omitempty"`
+
+	// DriveSymlinks lists (first 50, sorted) the symlink entries homedrive
+	// holds in its synced state for Drive: journal entries at or under a
+	// symlink of the local tree, as of the last bisync pass. The count is
+	// always present and expected to be 0; DriveSymlinksTruncated says how
+	// many names were cut off. Never read by following a link.
+	DriveSymlinks          []string `json:"drive_symlinks,omitempty"`
+	DriveSymlinksCount     int      `json:"drive_symlinks_count"`
+	DriveSymlinksTruncated int      `json:"drive_symlinks_truncated,omitempty"`
 }
 
 // RootBlock says why local_root is not being synced.

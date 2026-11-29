@@ -190,7 +190,7 @@ exits non-zero as it does today. Each crash-loop attempt, one per 60s with `Rest
 leaves a visible trace: a new `started_at`, `counts.*.starts` rising, and `last_error`. Today an
 OAuth rejection exits before MQTT even connects.
 
-### 5.3 Topic and payload: status schema 2.2
+### 5.3 Topic and payload: status schema 2.3
 
 Topic `homedrive/<host>/<user>/status`, QoS 1, **retain=true**, every `mqtt.publish_interval`
 (default 30s). It is also published immediately on start, on clean shutdown (after the final stats flush), and on `/reload`; the error-exit publish is #142.
@@ -203,7 +203,7 @@ alerting, **N** = nice to have and safe to cut.
 
 | Field | Type / unit | Semantics | Tag |
 |---|---|---|---|
-| `schema` | string `"2.2"` | `major.minor` of this contract. 2.0 had no `guards`; 2.1 added `guards`; 2.2 added `pending_down` and `throughput`. Every step is additive (see §12). | A |
+| `schema` | string `"2.3"` | `major.minor` of this contract. 2.0 had no `guards`; 2.1 added `guards`; 2.2 added `pending_down` and `throughput`; 2.3 added `guards.skipped_symlinks` and `copy_resolved_links` (#191). Every step is additive (see §12). | A |
 | `ts` | timestamp | When this document was built | A |
 | `publish_interval_s` | int, s | **Always present and > 0** (a zero or unset `mqtt.publish_interval` publishes as 30). So consumers derive staleness instead of hard-coding it. | A |
 | `version` | string | Binary version (ldflags) | P |
@@ -223,7 +223,9 @@ alerting, **N** = nice to have and safe to cut.
 | `auth` | object | `{state, last_refresh_ok, last_refresh_error:{ts,message}\|null}`. `state` is one of `ok`, `unknown`, `client_missing`, `client_misconfigured`, `token_invalid`, `refresh_failing`. | A |
 | `bisync` | object/null | `{at, result:"ok"\|"error", duration_ms, files_changed, error}` for the last completed pass. `files_changed` is pushed + pulled + deleted files, the same figure as `files_changed` in the `bisync.completed` event of that pass. `error` is the one exception to "absent is null": the key is omitted when `result` is `ok`. Persisted. | P; A (safety net) |
 | `local` | object/null | `{files, bytes, scanned_at}` from the last bisync `walkLocal`. Excludes apply. Not real-time. It is recorded before the delete guard runs, so a pass aborted with `guards.bisync_deletes.reason == "empty_local"` shows `files: 0`. | N |
-| `guards` | object | Added in 2.1; **always present**. `{local_root, bisync_deletes}`, each `null` when its guard is not blocking. `local_root` is `{reason, since}` with `reason` one of `missing`, `marker_missing`, `identity_mismatch`, `unreadable` (the agent also reports `state:"root_blocked"`). `bisync_deletes` is `{reason, planned, threshold, since}` with `reason` one of `threshold`, `empty_local`, `empty_remote`: bisync held back `planned` deletions because the limit was `threshold` (0 for an empty side); released with `homedrive ctl allow-deletes` (#156). Codes and counts only: never a path, a file name or an error message. A blocked guard is an alert condition; it clears on its own (root) or when the next pass is released or finds nothing to veto (deletes). | A |
+| `guards` | object | Added in 2.1; **always present**. `{local_root, bisync_deletes, skipped_symlinks}`, each `null` when its guard is not blocking. `skipped_symlinks` (added in 2.2, #191) is `{count, since}`: the number of symlinks in `local_root` that are skipped because homedrive never syncs symlinks (dangling, resolving outside `local_root`, or inside it); each is logged once at ERROR with its path, never in this document. `local_root` is `{reason, since}` with `reason` one of `missing`, `marker_missing`, `identity_mismatch`, `unreadable` (the agent also reports `state:"root_blocked"`). `bisync_deletes` is `{reason, planned, threshold, since}` with `reason` one of `threshold`, `empty_local`, `empty_remote`: bisync held back `planned` deletions because the limit was `threshold` (0 for an empty side); released with `homedrive ctl allow-deletes` (#156). Codes and counts only: never a path, a file name or an error message. A blocked guard is an alert condition; it clears on its own (root) or when the next pass is released or finds nothing to veto (deletes). | A |
+| `copy_resolved_links` | int | Added in 2.3 (#191), **always present**: the number of `symlinks.copy_resolved_links` patterns this host applies (0 = default, every symlink is skipped). Count only; the patterns are in `GET /status`. | N |
+| `drive_symlinks` | int | Added in 2.3 (#191), **always present, expected 0**: the number of symlink entries homedrive holds in its synced state for Drive, i.e. journal entries at or under a symlink of the local tree (a link copied up through the opt-in, or content an earlier version pushed through a link that is now skipped). Computed from the journal and the bisync walk without following any link, refreshed once per bisync pass. Count only; `GET /status` lists the first 50 names (`drive_symlinks`, sorted) with `drive_symlinks_count` and `drive_symlinks_truncated`. | A |
 | `quota_used_pct` | number/null | Drive usage, cached and refreshed at most every 5 min. **Never** a live call per tick. Today's HTTP path makes a live call (agent_control.go:122-128). | P |
 
 **Throughput coverage (`covered_s`).** `covered_s = min(window_s, now - since)`, where `since` is the instant the counters started covering: the first start of this state store, persisted once in the Bolt meta row `stats.since` (the 5-minute bucket format is unchanged). A store from before 2.2 has no such row, so the oldest persisted bucket stands in on the first load. `since` is **not** the process start, so a restart does not make a 24h rate look artificially fresh: the 1h, 24h and 7d rates after a restart still divide by the true covered time. Downtime counts as covered, so a rate is an average over wall-clock time, not over uptime. Consequence: an agent that has run for 3 hours has `covered_s` of 10800 for `24h` and `7d`, and a rate is not diluted by the 21 hours that never happened. `1m` and `5m` are different: their ring is in memory and empty at every process start, so their coverage is bounded by `max(since, process start)`. Their `covered_s` restarts from 0 with the process, while `1h`, `24h` and `7d` keep the persisted `since`. A clock step back that puts `since` in the future yields `covered_s` 0 and null rates until it catches up.
@@ -394,7 +396,7 @@ Tests (table-driven `TestXxx_Case`, one `_test.go` per file, injectable clock):
 - `rcloneclient`: the notifying TokenSource against an httptest token endpoint (ok and
   `invalid_grant`).
 - `mqtt`: embedded mochi-mqtt on `127.0.0.1:0`. Assert one retained `…/status` JSON with
-  `schema:"2.2"` per tick and all timestamps ending in `Z`. Assert startup succeeds with the
+  `schema:"2.3"` per tick and all timestamps ending in `Z`. Assert startup succeeds with the
   broker down and status arrives once it comes up.
 - `cmd/homedrive`: with fake remote and journal, `Status()` 24h fields equal the tracker counts;
   a startup OAuth failure publishes `state:"error"` before returning the error.
@@ -460,7 +462,14 @@ was bumped and a consumer built against 2.0 keeps working. `GET /status` is unch
 Consumers: alert on `guards.local_root != null` and on `guards.bisync_deletes != null`
 (both mean sync is deliberately not making progress and needs a human).
 
-**Schema 2.2 (#195).** Additive: `pending_down` and the `throughput` object (sliding windows 1m, 5m, 1h, 24h, 7d with average rates). `homedrive ctl status` also moved from a log line on stderr to a document on stdout (`--format text|json|yaml`). If #192 (2.3) lands first, this renumbers to 2.4.
+**Schema 2.2 (#195).** Additive: `pending_down` and the `throughput` object (sliding windows 1m, 5m, 1h, 24h, 7d with average rates). `homedrive ctl status` also moved from a log line on stderr to a document on stdout (`--format text|json|yaml`).
+
+**Schema 2.3 (#191).** Additive. `guards.skipped_symlinks` (`{count, since}`, null at zero) counts symlinks
+in `local_root` that homedrive skips (it never syncs symlinks); alert on `guards.skipped_symlinks != null`
+(the paths are in the agent log, ERROR, once per path per run). `copy_resolved_links` (int, always present)
+is the number of `symlinks.copy_resolved_links` patterns in force on this host. `drive_symlinks` (int, always
+present, expected 0) is the number of symlink entries homedrive holds in its synced state for Drive (see §5.3);
+alert on `drive_symlinks > 0`. A consumer built against 2.2 keeps working.
 
 The example documents below are also shipped as fixtures in
 `homedrive/pkg/homedrive/testdata/status-*.json`, which myhome can pin a test against.
@@ -469,7 +478,7 @@ The example documents below are also shipped as fixtures in
 
 ```json
 {
-  "schema": "2.2",
+  "schema": "2.3",
   "ts": "2026-11-15T12:33:13Z",
   "publish_interval_s": 30,
   "version": "v0.1.3",
@@ -598,7 +607,7 @@ The example documents below are also shipped as fixtures in
 
 ```json
 {
-  "schema": "2.2",
+  "schema": "2.3",
   "ts": "2026-11-15T12:40:00Z",
   "publish_interval_s": 30,
   "version": "v0.1.3",
@@ -718,7 +727,7 @@ The example documents below are also shipped as fixtures in
 
 ```json
 {
-  "schema": "2.2",
+  "schema": "2.3",
   "ts": "2026-11-15T12:45:00Z",
   "publish_interval_s": 30,
   "version": "v0.1.3",

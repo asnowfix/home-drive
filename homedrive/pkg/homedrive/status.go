@@ -14,9 +14,10 @@ import (
 //
 //	2.1 adds the "guards" object and the "root_blocked" state.
 //	2.2 adds "pending_down" and the "throughput" object (sliding windows
-//	    1m, 5m, 1h, 24h, 7d with average rates; issue #195). If another
-//	    change (e.g. #192, schema 2.3) lands first, renumber on rebase.
-const StatusSchema = "2.2"
+//	    1m, 5m, 1h, 24h, 7d with average rates; issue #195).
+//	2.3 adds guards.skipped_symlinks, "copy_resolved_links" and
+//	    "drive_symlinks" (issue #191).
+const StatusSchema = "2.3"
 
 // Status document "state" values. Consumers must treat unknown values as
 // "degraded: show raw", so new values may be added in a minor release.
@@ -177,11 +178,20 @@ type DeleteGuard struct {
 	Since     Timestamp `json:"since"`
 }
 
+// SymlinkGuard reports symlinks in local_root that are skipped because
+// they are never synced (issue #191). Count is a number, never file names.
+type SymlinkGuard struct {
+	Count int       `json:"count"`
+	Since Timestamp `json:"since"`
+}
+
 // Guards describes the safety guards currently holding work back. Each
 // member is null when its guard is not blocking. Added in schema 2.1.
 type Guards struct {
 	LocalRoot     *RootGuard   `json:"local_root"`
 	BisyncDeletes *DeleteGuard `json:"bisync_deletes"`
+	// SkippedSymlinks is null when no symlink is skipped. Added in 2.2.
+	SkippedSymlinks *SymlinkGuard `json:"skipped_symlinks"`
 }
 
 // StatusV2 is the retained JSON document published on the status topic.
@@ -218,4 +228,16 @@ type StatusV2 struct {
 
 	// Guards is always present (members null when not blocking).
 	Guards Guards `json:"guards"`
+
+	// CopyResolvedLinks is the number of symlinks.copy_resolved_links
+	// patterns this host applies (0 = the default: every link is skipped).
+	// The patterns themselves are in GET /status, not in this retained
+	// document. Added in 2.3.
+	CopyResolvedLinks int `json:"copy_resolved_links"`
+
+	// DriveSymlinks is the number of symlink entries homedrive holds in its
+	// synced state for Drive (journal entries at or under a local symlink,
+	// as of the last bisync pass). Expected 0; count only, the names are in
+	// GET /status. Added in 2.3.
+	DriveSymlinks int `json:"drive_symlinks"`
 }
