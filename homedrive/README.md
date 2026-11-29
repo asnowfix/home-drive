@@ -579,7 +579,8 @@ homedrive [flags] <command>
 
 Commands:
   run               Start the sync agent
-  ctl status        Show agent status (queries HTTP endpoint)
+  ctl status [--format text|json|yaml]
+                    Show agent status (queries HTTP endpoint)
   ctl pause         Pause sync operations
   ctl resume        Resume sync operations
   ctl resync        Force an immediate bisync
@@ -600,11 +601,38 @@ ctl flags:
                        (default: http.ctl_timeout from config, or 10s)
 ```
 
+### `ctl status` output
+
+The status document is written to **stdout**. The default format is `text`
+when stdout is a terminal and `json` when it is piped or redirected (one
+compact line); `--format text|json|yaml` overrides it, and an unknown value
+is an error. `json` is indented on a terminal. `text` shows the agent state,
+the queue, the last push and pull, a table of the sliding windows (1m, 5m,
+1h, 24h, 7d: bytes, files and average rate up and down, `no data` when
+nothing moved) and the guard notices (bisync deletions blocked, local_root
+blocked).
+
+**Behaviour change:** earlier versions wrote the status as one `slog` JSON
+line on **stderr** and nothing on stdout. Anything that parsed that line
+must now read stdout (`--format json`). `slog` (JSON, stderr) is kept only
+for diagnostics of the command itself, such as a failed request.
+
+Each rate is `bytes / covered_s`, where `covered_s` is the part of the window
+the counters have actually covered, so a fresh agent does not look slow. A
+rate is `null` in JSON and `no data` in text when nothing moved in that
+direction. The 1m and 5m figures are accurate to 10 s and restart empty; 1h,
+24h and 7d are accurate to 5 min and survive restarts. See
+[docs/design/status-v2.md](docs/design/status-v2.md) §5.3.
+
 ### Examples
 
 ```bash
-# Check the running agent's status
+# Check the running agent's status (text on a terminal, JSON when piped)
 homedrive ctl status
+
+# Machine-readable, whatever stdout is
+homedrive ctl status --format json | jq .throughput
+homedrive ctl status --format yaml
 
 # Pause sync before maintenance
 homedrive ctl pause

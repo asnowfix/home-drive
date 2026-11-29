@@ -72,7 +72,13 @@ func TestNew_BrokerComesUpLater(t *testing.T) {
 	if srv == nil {
 		t.Skip("could not rebind broker port")
 	}
-	t.Cleanup(func() { _ = srv.Close() })
+	// Cleanups run LIFO: stop the client first (Close is idempotent, so the
+	// earlier registration is harmless), then close the broker only once it
+	// has no sessions left. See closeBrokerQuiesced for why (#198).
+	t.Cleanup(func() {
+		_ = client.Close(context.Background())
+		closeBrokerQuiesced(t, srv)
+	})
 
 	deadline := time.Now().Add(15 * time.Second)
 	for !client.Connected() && time.Now().Before(deadline) {

@@ -40,6 +40,7 @@ type Config struct {
 // Snapshot is a point-in-time view of the tracker.
 type Snapshot struct {
 	Counts       map[string]homedrive.Counts
+	Throughput   map[string]homedrive.Throughput // 1m, 5m, 1h, 24h, 7d
 	LastPush     time.Time
 	LastPull     time.Time
 	LastPoll     time.Time
@@ -58,6 +59,9 @@ type Tracker struct {
 	flushMu   sync.Mutex // serialises Flush; never held with mu across I/O
 	mu        sync.Mutex
 	buckets   map[time.Time]*bucket
+	fine      fineRing  // 1m/5m windows, memory only
+	since     time.Time // when the counters started covering (see Load)
+	born      time.Time // when this process started recording (bounds the fine ring)
 	dirty     map[time.Time]struct{}
 	metaDirty bool
 
@@ -79,6 +83,8 @@ func New(cfg Config) *Tracker {
 	}
 	return &Tracker{
 		cfg:     cfg,
+		since:   cfg.Now(),
+		born:    cfg.Now(),
 		buckets: make(map[time.Time]*bucket),
 		dirty:   make(map[time.Time]struct{}),
 	}
@@ -156,10 +162,12 @@ func (t *Tracker) recordSuccess(o syncer.Outcome, at time.Time) {
 		b := t.bucketFor(at)
 		b.FilesUp++
 		b.BytesUp += o.Bytes
+		t.fine.add(at, t.cfg.Now(), o.Dir, o.Bytes)
 	case syncer.DirDown:
 		b := t.bucketFor(at)
 		b.FilesDown++
 		b.BytesDown += o.Bytes
+		t.fine.add(at, t.cfg.Now(), o.Dir, o.Bytes)
 	}
 	switch o.Op {
 	case syncer.OutPush, syncer.OutPushDelete, syncer.OutDirRename, syncer.OutBisyncPush:
@@ -217,12 +225,15 @@ func (t *Tracker) RecordLocalTree(files int, bytes int64, at time.Time) {
 // Snapshot returns the windowed counts and last-* values as of now.
 func (t *Tracker) Snapshot(now time.Time) Snapshot {
 	if t == nil {
-		return Snapshot{Counts: sumWindows(nil, now)}
+		counts := sumWindows(nil, now)
+		return Snapshot{Counts: counts, Throughput: throughput(counts, &fineRing{}, now, now, now)}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	counts := sumWindows(t.buckets, now)
 	s := Snapshot{
-		Counts:       sumWindows(t.buckets, now),
+		Counts:       counts,
+		Throughput:   throughput(counts, &t.fine, t.since, t.born, now),
 		LastPush:     t.lastPush,
 		LastPull:     t.lastPull,
 		LastPoll:     t.lastPoll,

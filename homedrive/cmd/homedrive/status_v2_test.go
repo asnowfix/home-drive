@@ -26,6 +26,20 @@ func TestBuildStatusV2_Cases(t *testing.T) {
 		setup  func(tr *stats.Tracker)
 		check  func(t *testing.T, d homedrive.StatusV2)
 	}{
+		{"throughput_five_windows", false, func(tr *stats.Tracker) {
+			tr.Record(syncer.Outcome{Op: syncer.OutPush, Dir: syncer.DirUp, Bytes: 1000, At: now.Add(-2 * time.Minute)})
+		}, func(t *testing.T, d homedrive.StatusV2) {
+			if len(d.Throughput) != 5 || d.PendingDown != 0 {
+				t.Fatalf("throughput windows = %d, pending_down = %d", len(d.Throughput), d.PendingDown)
+			}
+			tp := d.Throughput["5m"]
+			if tp.BytesUp != 1000 || tp.CoveredS != 120 || tp.RateUpBps == nil || *tp.RateUpBps != 1000.0/120 {
+				t.Errorf("5m = %+v", tp)
+			}
+			if tp.RateDownBps != nil || d.Throughput["1m"].RateUpBps != nil {
+				t.Errorf("empty directions must have null rates: %+v", d.Throughput)
+			}
+		}},
 		{"fresh_agent_has_nulls", false, func(*stats.Tracker) {}, func(t *testing.T, d homedrive.StatusV2) {
 			if d.State != homedrive.StateRunning || d.LastPush != nil || d.LastActivity != nil || d.LastError != nil {
 				t.Errorf("doc = %+v", d)
@@ -49,7 +63,8 @@ func TestBuildStatusV2_Cases(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tr := stats.New(stats.Config{})
+			// The counters started covering two minutes before now.
+			tr := stats.New(stats.Config{Now: func() time.Time { return now.Add(-2 * time.Minute) }})
 			tc.setup(tr)
 			a := &Agent{
 				log: slog.Default(), version: "v", stats: tr, startTime: now.Add(-time.Hour),
