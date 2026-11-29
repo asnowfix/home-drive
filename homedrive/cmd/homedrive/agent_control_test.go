@@ -321,6 +321,9 @@ func TestAgent_Status_Reports24hCounters(t *testing.T) {
 	if info.LastPull == "" || info.LastPush == "" {
 		t.Errorf("last_pull/last_push should come from the tracker: %+v", info)
 	}
+	if len(info.Throughput) != 5 || info.Throughput["24h"].BytesDown != 20<<20 || info.Throughput["1m"].FilesUp != 1 {
+		t.Errorf("throughput = %+v", info.Throughput)
+	}
 }
 
 func TestParseLogLevel_Cases(t *testing.T) {
@@ -406,5 +409,30 @@ func TestAgent_Status_CopyResolvedLinks(t *testing.T) {
 				t.Errorf("status JSON lacks the count: %s", b)
 			}
 		})
+	}
+}
+
+// issue #191: /status lists the symlink entries held for Drive (capped, with
+// the cut-off count); the count is always present and 0 by default.
+func TestAgent_Status_DriveSymlinks(t *testing.T) {
+	tr := syncer.NewSymlinkTracker(slog.New(slog.DiscardHandler))
+	a := &Agent{log: slog.Default(), rfs: newFakeRemoteFS(), stats: stats.New(stats.Config{}), symlinks: tr}
+
+	info, err := a.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(info)
+	if !strings.Contains(string(b), `"drive_symlinks_count":0`) || strings.Contains(string(b), `"drive_symlinks":`) {
+		t.Errorf("default: want count 0 and no list: %s", b)
+	}
+
+	tr.SetDriveLinks(syncer.DriveLinks{Count: 53, Paths: []string{"a/l1", "a/l2", "a/l3"}, Truncated: 50})
+	info, _ = a.Status(context.Background())
+	b, _ = json.Marshal(info)
+	for _, want := range []string{`"drive_symlinks":["a/l1","a/l2","a/l3"]`, `"drive_symlinks_count":53`, `"drive_symlinks_truncated":50`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("status lacks %s: %s", want, b)
+		}
 	}
 }

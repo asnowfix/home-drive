@@ -80,6 +80,35 @@ type SymlinkTracker struct {
 	overflow int               // links past the bound, as last counted by Reconcile
 	since    time.Time         // first report of the current non-empty period
 	policy   *LinkPolicy       // copy_resolved_links opt-in; nil copies nothing
+	held     DriveLinks        // journaled link paths, as of the last bisync pass
+}
+
+// maxDriveLinkNames caps the names reported in DriveLinks.
+const maxDriveLinkNames = 50
+
+// DriveLinks is the symlink content homedrive holds in its synced state for
+// Drive: journal entries at, or under, a symlink of the local tree. The
+// expected value is zero (symlinks are never copied up unless opted in).
+type DriveLinks struct {
+	Count     int      // all such entries
+	Paths     []string // the first maxDriveLinkNames, sorted
+	Truncated int      // Count - len(Paths)
+}
+
+// SetDriveLinks replaces the reported held-link set (bisync, once per pass).
+func (t *SymlinkTracker) SetDriveLinks(d DriveLinks) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.held = d
+}
+
+// DriveLinks returns the last computed held-link set (a copy).
+func (t *SymlinkTracker) DriveLinks() DriveLinks {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	d := t.held
+	d.Paths = append([]string(nil), d.Paths...)
+	return d
 }
 
 // SetPolicy installs the copy_resolved_links opt-in. Call it before the

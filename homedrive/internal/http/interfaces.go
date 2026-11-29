@@ -5,6 +5,8 @@ package http
 import (
 	"context"
 	"errors"
+
+	"github.com/asnowfix/home-drive/homedrive/pkg/homedrive"
 )
 
 // StatusInfo holds the current agent state returned by GET /status.
@@ -21,6 +23,11 @@ type StatusInfo struct {
 	BytesDown24h  int64  `json:"bytes_down_24h"`
 	DryRun        bool   `json:"dry_run"`
 	UptimeSeconds int64  `json:"uptime_seconds"`
+
+	// Throughput holds the sliding windows 1m, 5m, 1h, 24h and 7d with
+	// bytes, files and average rates (status-v2.md §5.3, schema 2.2). The
+	// same type as the MQTT status document.
+	Throughput map[string]homedrive.Throughput `json:"throughput"`
 
 	// BisyncDeleteBlocked is set while the bisync mass-deletion guard is
 	// vetoing the deletions of the last run that planned any (issue #156).
@@ -42,6 +49,15 @@ type StatusInfo struct {
 	// length; both omitted when the list is empty (the default).
 	CopyResolvedLinks      []string `json:"copy_resolved_links,omitempty"`
 	CopyResolvedLinksCount int      `json:"copy_resolved_links_count,omitempty"`
+
+	// DriveSymlinks lists (first 50, sorted) the symlink entries homedrive
+	// holds in its synced state for Drive: journal entries at or under a
+	// symlink of the local tree, as of the last bisync pass. The count is
+	// always present and expected to be 0; DriveSymlinksTruncated says how
+	// many names were cut off. Never read by following a link.
+	DriveSymlinks          []string `json:"drive_symlinks,omitempty"`
+	DriveSymlinksCount     int      `json:"drive_symlinks_count"`
+	DriveSymlinksTruncated int      `json:"drive_symlinks_truncated,omitempty"`
 }
 
 // RootBlock says why local_root is not being synced.

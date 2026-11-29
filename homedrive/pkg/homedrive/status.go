@@ -10,9 +10,13 @@ import (
 // published on <base>/<host>/<user>/status. See
 // homedrive/docs/design/status-v2.md §5.3 (the wire contract).
 //
-// 2.1 adds the "guards" object and the "root_blocked" state (additive).
-// 2.2 adds guards.skipped_symlinks (additive).
-// 2.3 adds copy_resolved_links (additive).
+// Version history (every change so far is additive):
+//
+//	2.1 adds the "guards" object and the "root_blocked" state.
+//	2.2 adds "pending_down" and the "throughput" object (sliding windows
+//	    1m, 5m, 1h, 24h, 7d with average rates; issue #195).
+//	2.3 adds guards.skipped_symlinks, "copy_resolved_links" and
+//	    "drive_symlinks" (issue #191).
 const StatusSchema = "2.3"
 
 // Status document "state" values. Consumers must treat unknown values as
@@ -29,8 +33,11 @@ const (
 	StateRootBlocked = "root_blocked"
 )
 
-// Window names used as keys of StatusV2.Counts.
+// Window names used as keys of StatusV2.Counts (1h, 24h, 7d) and of
+// StatusV2.Throughput (all five).
 const (
+	Window1m  = "1m"
+	Window5m  = "5m"
 	Window1h  = "1h"
 	Window24h = "24h"
 	Window7d  = "7d"
@@ -84,6 +91,46 @@ type Counts struct {
 	ErrorsDown int64 `json:"errors_down"`
 	Conflicts  int64 `json:"conflicts"`
 	Starts     int64 `json:"starts"`
+}
+
+// Throughput is the transfer volume of one sliding window and its average
+// rate (status-v2.md §5.3, "throughput"). Added in schema 2.2.
+//
+// CoveredS is min(WindowS, seconds since the counters started covering),
+// so a fresh start does not divide a few seconds of data by 24 hours. A
+// rate is bytes / CoveredS. It is null (nil) when nothing moved in that
+// direction in the window (no files and no bytes), or when CoveredS is 0:
+// "no data" is distinct from a measured rate of 0 B/s.
+type Throughput struct {
+	WindowS   int64 `json:"window_s"`
+	CoveredS  int64 `json:"covered_s"`
+	BytesUp   int64 `json:"bytes_up"`
+	BytesDown int64 `json:"bytes_down"`
+	FilesUp   int64 `json:"files_up"`
+	FilesDown int64 `json:"files_down"`
+	// RateUpBps and RateDownBps are the average rates in bytes per second.
+	RateUpBps   *float64 `json:"rate_up_bps"`
+	RateDownBps *float64 `json:"rate_down_bps"`
+}
+
+// NewThroughput builds the entry of a window of windowS seconds from its
+// totals, of which covered seconds are actually covered by counters.
+func NewThroughput(windowS, coveredS, bytesUp, bytesDown, filesUp, filesDown int64) Throughput {
+	tp := Throughput{
+		WindowS: windowS, CoveredS: coveredS,
+		BytesUp: bytesUp, BytesDown: bytesDown, FilesUp: filesUp, FilesDown: filesDown,
+	}
+	if coveredS > 0 {
+		if bytesUp > 0 || filesUp > 0 {
+			r := float64(bytesUp) / float64(coveredS)
+			tp.RateUpBps = &r
+		}
+		if bytesDown > 0 || filesDown > 0 {
+			r := float64(bytesDown) / float64(coveredS)
+			tp.RateDownBps = &r
+		}
+	}
+	return tp
 }
 
 // LastError is the last final failure (after retries), persisted across
@@ -159,6 +206,9 @@ type StatusV2 struct {
 	UptimeS          int64     `json:"uptime_s"`
 	DryRun           bool      `json:"dry_run"`
 	PendingUp        int       `json:"pending_up"`
+	// PendingDown is 0 by construction today: pull applies each Changes
+	// API page synchronously, so there is no download queue. Added in 2.2.
+	PendingDown int `json:"pending_down"`
 
 	LastPush     *Timestamp `json:"last_push"`
 	LastPull     *Timestamp `json:"last_pull"`
@@ -172,6 +222,10 @@ type StatusV2 struct {
 	Local        *LocalInfo        `json:"local"`
 	QuotaUsedPct *float64          `json:"quota_used_pct"`
 
+	// Throughput always holds all five windows (1m, 5m, 1h, 24h, 7d).
+	// Added in schema 2.2.
+	Throughput map[string]Throughput `json:"throughput"`
+
 	// Guards is always present (members null when not blocking).
 	Guards Guards `json:"guards"`
 
@@ -180,4 +234,10 @@ type StatusV2 struct {
 	// The patterns themselves are in GET /status, not in this retained
 	// document. Added in 2.3.
 	CopyResolvedLinks int `json:"copy_resolved_links"`
+
+	// DriveSymlinks is the number of symlink entries homedrive holds in its
+	// synced state for Drive (journal entries at or under a local symlink,
+	// as of the last bisync pass). Expected 0; count only, the names are in
+	// GET /status. Added in 2.3.
+	DriveSymlinks int `json:"drive_symlinks"`
 }

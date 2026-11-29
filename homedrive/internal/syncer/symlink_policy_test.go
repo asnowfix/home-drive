@@ -207,3 +207,39 @@ func TestSyncer_CopyResolvedLinks_PushEvents(t *testing.T) {
 		})
 	}
 }
+
+// Under the default config (no policy) a link event never reaches Drive,
+// whatever the link points to, even when it sits in a folder that an opt-in
+// would match.
+func TestSyncer_DefaultConfig_LinkEventsNeverCopiedUp(t *testing.T) {
+	root := copyFixture(t)
+	remote := newMockRemoteFS()
+	store := newMockStore()
+	log := newDiscardLogger()
+	tr := NewSymlinkTracker(log) // no SetPolicy: the default
+	cfg := DefaultConfig()
+	cfg.LocalRoot = root
+	s := New(cfg, remote, store, newMockAuditLogger(), newMockPublisher(), log,
+		WithSleepFunc(func(context.Context, time.Duration) {}), WithSymlinkTracker(tr))
+
+	links := []string{
+		"Brain/.claude/skills/tool.md", "Brain/.claude/skills/dirlink",
+		"Brain/.claude/skills/unmatched", "Brain/.claude/skills/out",
+		"Brain/.claude/skills/dangling", "elsewhere/link", "Brain/shared/dir/nested",
+	}
+	events := make(chan Event, len(links))
+	for _, l := range links {
+		events <- Event{Path: l, Op: OpWrite, At: time.Now()}
+	}
+	runSyncer(t, s, events, make(chan DirRename), func() {})
+
+	if calls := remote.getCopyCalls(); len(calls) != 0 {
+		t.Errorf("CopyFile calls = %v, want none", calls)
+	}
+	if puts := store.getPuts(); len(puts) != 0 {
+		t.Errorf("journal puts = %v, want none", puts)
+	}
+	if tr.Count() != len(links) {
+		t.Errorf("skipped = %d, want %d", tr.Count(), len(links))
+	}
+}

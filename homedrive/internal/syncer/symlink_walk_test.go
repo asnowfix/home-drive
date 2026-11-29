@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -191,4 +192,95 @@ func snapshotTree(t *testing.T, dir string) []string {
 	})
 	sort.Strings(out)
 	return out
+}
+
+// The held-link set: what the journal holds at or under a local symlink.
+func TestBisync_DriveLinks_Cases(t *testing.T) {
+	tests := []struct {
+		name         string
+		patterns     []string
+		seed         int // legacy journal entries under the skipped dir link
+		wantCount    int
+		wantPaths    []string
+		wantTruncate int
+	}{
+		{"DefaultConfig_UnresolvedAndOutsideLinks_Empty", nil, 0, 0, nil, 0},
+		{"OptIn_CopiedLinksListed", copyLinkPatterns, 0, 4, []string{
+			"Brain/.claude/skills/dirlink/a.txt",
+			"Brain/.claude/skills/dirlink/deep/b.txt",
+			"Brain/.claude/skills/tool.md",
+			"Brain/shared/dir/nested",
+		}, 0},
+		{"LegacyEntriesUnderSkippedLink_Listed", nil, 2, 2, []string{
+			"Brain/.claude/skills/dirlink/old0", "Brain/.claude/skills/dirlink/old1",
+		}, 0},
+		{"NamesAreCapped", nil, maxDriveLinkNames + 7, maxDriveLinkNames + 7, nil, 7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := copyFixture(t)
+			b, remote, journal, _ := copyBisync(t, root, tt.patterns)
+			seedBystander(t, root, remote, journal)
+			for i := 0; i < tt.seed; i++ {
+				p := "Brain/.claude/skills/dirlink/old" + strconv.Itoa(i)
+				remote.Seed(p, deleteT0, "m0")
+				seedBaseline(journal, p)
+			}
+
+			b.execute(context.Background())
+
+			got := b.links.DriveLinks()
+			if got.Count != tt.wantCount || got.Truncated != tt.wantTruncate {
+				t.Fatalf("DriveLinks = {count:%d truncated:%d}, want {%d %d}",
+					got.Count, got.Truncated, tt.wantCount, tt.wantTruncate)
+			}
+			if tt.wantPaths != nil && strings.Join(got.Paths, ",") != strings.Join(tt.wantPaths, ",") {
+				t.Errorf("paths = %v, want %v", got.Paths, tt.wantPaths)
+			}
+			if len(got.Paths) > maxDriveLinkNames {
+				t.Errorf("%d names, cap is %d", len(got.Paths), maxDriveLinkNames)
+			}
+			if !sort.StringsAreSorted(got.Paths) {
+				t.Errorf("names not sorted: %v", got.Paths)
+			}
+		})
+	}
+}
+
+// Under the default config a skipped link is never copied up: no upload at
+// its path or under it, no journal entry, nothing held.
+func TestBisync_DefaultConfig_SkippedLinkNeverCopiedUp(t *testing.T) {
+	root := copyFixture(t)
+	b, remote, journal, _ := copyBisync(t, root, nil)
+
+	for pass := 0; pass < 2; pass++ {
+		b.execute(context.Background())
+	}
+
+	linkPrefixes := []string{
+		"Brain/.claude/skills/", "elsewhere/", "Brain/shared/dir/nested",
+	}
+	for _, src := range remote.getCopyCalls() {
+		for _, pre := range linkPrefixes {
+			if strings.Contains(filepath.ToSlash(src), "/"+pre) &&
+				!strings.Contains(filepath.ToSlash(src), "/Brain/shared/") {
+				t.Errorf("copied up through a link: %s", src)
+			}
+		}
+	}
+	for _, p := range []string{
+		"Brain/.claude/skills/tool.md", "Brain/.claude/skills/dirlink/a.txt",
+		"Brain/.claude/skills/out", "Brain/.claude/skills/unmatched",
+		"Brain/.claude/skills/dangling", "elsewhere/link", "Brain/shared/dir/nested",
+	} {
+		if remote.HasFile(p) {
+			t.Errorf("%q exists on Drive", p)
+		}
+		if journal.Exists(p) {
+			t.Errorf("%q has a journal entry", p)
+		}
+	}
+	if d := b.links.DriveLinks(); d.Count != 0 {
+		t.Errorf("held links = %d, want 0", d.Count)
+	}
 }

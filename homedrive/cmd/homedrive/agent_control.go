@@ -167,6 +167,7 @@ func (a *Agent) Status(ctx context.Context) (httpctl.StatusInfo, error) {
 		BytesDown24h:  c24.BytesDown,
 		DryRun:        a.reloadedDryRun.Load(),
 		UptimeSeconds: int64(time.Since(a.startTime).Seconds()),
+		Throughput:    snap.Throughput,
 
 		BisyncDeleteBlocked: a.bisyncDeleteBlock(),
 		LocalRootBlocked:    rootBlock,
@@ -174,6 +175,9 @@ func (a *Agent) Status(ctx context.Context) (httpctl.StatusInfo, error) {
 		CopyResolvedLinks:   a.copyResolvedLinks(),
 
 		CopyResolvedLinksCount: len(a.copyResolvedLinks()),
+		DriveSymlinks:          a.driveLinks().Paths,
+		DriveSymlinksCount:     a.driveLinks().Count,
+		DriveSymlinksTruncated: a.driveLinks().Truncated,
 	}, nil
 }
 
@@ -300,6 +304,15 @@ func parseLogLevel(level string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// driveLinks is the held symlink set of the last bisync pass (#191), zero
+// when nothing is held.
+func (a *Agent) driveLinks() syncer.DriveLinks {
+	if a.symlinks == nil {
+		return syncer.DriveLinks{}
+	}
+	return a.symlinks.DriveLinks()
 }
 
 // copyResolvedLinks is the effective symlinks.copy_resolved_links list

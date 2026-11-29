@@ -8,6 +8,7 @@
   "uptime_s": 2,
   "dry_run": false,
   "pending_up": 0,
+  "pending_down": 0,
   "last_push": null,
   "last_pull": null,
   "last_activity": null,
@@ -47,6 +48,58 @@
       "starts": 40
     }
   },
+  "throughput": {
+    "1m": {
+      "window_s": 60,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "5m": {
+      "window_s": 300,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "1h": {
+      "window_s": 3600,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "24h": {
+      "window_s": 86400,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    },
+    "7d": {
+      "window_s": 604800,
+      "covered_s": 2,
+      "bytes_up": 0,
+      "bytes_down": 0,
+      "files_up": 0,
+      "files_down": 0,
+      "rate_up_bps": null,
+      "rate_down_bps": null
+    }
+  },
   "last_error": {
     "ts": "2026-11-15T12:40:00Z",
     "op": "startup",
@@ -56,6 +109,7 @@
   "local": null,
   "quota_used_pct": null,
   "copy_resolved_links": 0,
+  "drive_symlinks": 0,
   "guards": {
     "local_root": null,
     "bisync_deletes": null,

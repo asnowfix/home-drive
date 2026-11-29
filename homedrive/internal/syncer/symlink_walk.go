@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/pathfilter"
 )
@@ -92,6 +93,30 @@ func (b *Bisync) walkLinkedDir(ctx context.Context, w *linkWalk, target, linkRel
 		w.files = append(w.files, LocalFileInfo{Path: rel, Size: info.Size(), ModTime: info.ModTime()})
 		return nil
 	})
+}
+
+// refreshDriveLinks recomputes which journal entries sit at or under a
+// symlink of the local tree, as seen by this pass's walk: a skipped link
+// whose content an earlier version pushed, or a link copied up through the
+// opt-in. It reads the journal and the walk's sets only; no link is
+// followed. Same locking as snapshot.
+func (b *Bisync) refreshDriveLinks() {
+	var held DriveLinks
+	if len(b.linkPaths) > 0 || len(b.derefPaths) > 0 {
+		_ = b.journal.ForEach(func(e JournalEntry) error {
+			if !hasLinkPrefix(b.linkPaths, e.Path) && !hasLinkPrefix(b.derefPaths, e.Path) {
+				return nil
+			}
+			held.Count++
+			if len(held.Paths) < maxDriveLinkNames {
+				held.Paths = append(held.Paths, e.Path)
+			}
+			return nil
+		})
+		sort.Strings(held.Paths)
+		held.Truncated = held.Count - len(held.Paths)
+	}
+	b.links.SetDriveLinks(held)
 }
 
 // pushOnlyUnderLinks drops the diffs that would write through a

@@ -25,6 +25,7 @@ func (b *Bisync) diff(ctx context.Context) ([]FileDiff, error) {
 	}
 
 	b.recordLocalTree(localFiles)
+	b.refreshDriveLinks()
 
 	remoteFiles, err := b.listRemote(ctx)
 	if err != nil {

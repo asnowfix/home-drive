@@ -314,6 +314,7 @@ func (b *Bisync) execute(ctx context.Context) {
 		return
 	}
 	pushed, pulled, conflicts := b.syncDiffs(ctx, diffs)
+	b.refreshDriveLinks() // now includes what this pass copied up or deleted
 	b.runRetention(ctx)
 	elapsed := b.clock.Now().Sub(start)
 
