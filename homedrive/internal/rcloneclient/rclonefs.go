@@ -197,7 +197,7 @@ func (r *RcloneFS) CopyFile(ctx context.Context, src, dstDir string) (RemoteObje
 	// Rcat closes f.
 	dstObj, err := operations.Rcat(ctx, r.fsObj, dstRemote, f, info.ModTime(), nil)
 	if err != nil {
-		return RemoteObject{}, fmt.Errorf("rcloneclient: copy %q to %q: %w", src, dstRemote, err)
+		return RemoteObject{}, fmt.Errorf("rcloneclient: copy %q to %q: %w", src, dstRemote, classifyCopyErr(err))
 	}
 
 	return remoteObjectFromRclone(dstObj), nil

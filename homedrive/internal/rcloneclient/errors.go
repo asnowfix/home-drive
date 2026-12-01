@@ -32,6 +32,17 @@ var (
 	// RcloneFS.DownloadFile, classified by mime type, not error text.
 	ErrDanglingShortcut = errors.New("remote object is a dangling Drive shortcut")
 
+	// ErrGoogleDocument indicates an upload would have to update a
+	// Google-native document (Sheet, Doc, Slides) in place. rclone's drive
+	// backend refuses that without --drive-import-formats, and homedrive
+	// never sets that option because it would convert the Drive object. It
+	// is permanent for that pair of objects as they stand, so callers skip
+	// the push instead of retrying or counting a failure (issue #202).
+	// Returned by RcloneFS.CopyFile; classifyCopyErr is the only place that
+	// recognises rclone's message, because rclone raises it as a plain
+	// error with no type or code to test.
+	ErrGoogleDocument = errors.New("remote object is a native Google document")
+
 	// ErrQuotaExhausted indicates the remote storage quota is full.
 	ErrQuotaExhausted = errors.New("remote quota exhausted")
 
