@@ -297,3 +297,102 @@ func TestTracker_NilIsSafe(t *testing.T) {
 		t.Errorf("nil tracker counts = %+v", got)
 	}
 }
+
+// rclone reports Object.Size() = -1 for objects of unknown size (e.g.
+// exported Google Docs); that reaches Outcome.Bytes unchanged (#201).
+func TestTracker_NegativeBytesNeverReported(t *testing.T) {
+	tests := []struct {
+		name      string
+		outcomes  []syncer.Outcome
+		wantFiles int64
+		wantBytes int64
+	}{
+		{"unknown_size_down", []syncer.Outcome{
+			{Op: syncer.OutPull, Dir: syncer.DirDown, Bytes: -1, At: t0},
+		}, 1, 0},
+		{"many_unknown_size_down", []syncer.Outcome{
+			{Op: syncer.OutPull, Dir: syncer.DirDown, Bytes: -1, At: t0},
+			{Op: syncer.OutPull, Dir: syncer.DirDown, Bytes: -1, At: t0},
+			{Op: syncer.OutBisyncPull, Dir: syncer.DirDown, Bytes: -1, At: t0},
+		}, 3, 0},
+		{"mixed_keeps_known_sizes", []syncer.Outcome{
+			{Op: syncer.OutPull, Dir: syncer.DirDown, Bytes: 100, At: t0},
+			{Op: syncer.OutPull, Dir: syncer.DirDown, Bytes: -1, At: t0},
+		}, 2, 100},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := New(Config{Now: fixedNow(t0)})
+			for _, o := range tc.outcomes {
+				tr.Record(o)
+			}
+			s := tr.Snapshot(t0)
+			for _, w := range []string{"1m", "5m", "1h", "24h", "7d"} {
+				tp := s.Throughput[w]
+				if tp.FilesDown != tc.wantFiles || tp.BytesDown != tc.wantBytes {
+					t.Errorf("%s: files/bytes down = %d/%d, want %d/%d", w, tp.FilesDown, tp.BytesDown, tc.wantFiles, tc.wantBytes)
+				}
+				if tp.RateDownBps != nil && *tp.RateDownBps < 0 {
+					t.Errorf("%s: negative rate %v", w, *tp.RateDownBps)
+				}
+			}
+			for _, w := range []string{"1h", "24h", "7d"} {
+				if c := s.Counts[w]; c.BytesDown != tc.wantBytes {
+					t.Errorf("counts %s: bytes_down = %d, want %d", w, c.BytesDown, tc.wantBytes)
+				}
+			}
+		})
+	}
+}
+
+func TestTracker_NegativeBytesUpClamped(t *testing.T) {
+	tr := New(Config{Now: fixedNow(t0)})
+	tr.Record(syncer.Outcome{Op: syncer.OutPush, Dir: syncer.DirUp, Bytes: -1, At: t0})
+	s := tr.Snapshot(t0)
+	if c := s.Counts["1h"]; c.FilesUp != 1 || c.BytesUp != 0 {
+		t.Errorf("counts 1h = %+v, want 1 file and 0 bytes", c)
+	}
+	if tp := s.Throughput["1m"]; tp.FilesUp != 1 || tp.BytesUp != 0 {
+		t.Errorf("throughput 1m = %+v, want 1 file and 0 bytes", tp)
+	}
+}
+
+// Buckets persisted by a build without the clamp must not surface negative
+// totals after an upgrade.
+func TestTracker_LoadClampsPersistedNegativeBuckets(t *testing.T) {
+	tests := []struct {
+		name     string
+		bucket   string
+		wantDown int64
+		wantUp   int64
+	}{
+		{"negative_down", `{"fd":23,"bd":-23}`, 0, 0},
+		{"negative_up", `{"fu":2,"bu":-2}`, 0, 0},
+		{"positive_untouched", `{"fd":2,"bd":10,"fu":1,"bu":5}`, 10, 5},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newJournal(t, filepath.Join(t.TempDir(), "state.db"))
+			defer func() { _ = j.Close() }()
+			if err := j.SaveStats(map[string][]byte{
+				bucketKey(bucketStart(t0)): []byte(tc.bucket),
+			}, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			tr := New(Config{Store: j, Now: fixedNow(t0)})
+			if err := tr.Load(); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			s := tr.Snapshot(t0)
+			for _, w := range []string{"1h", "24h", "7d"} {
+				c, tp := s.Counts[w], s.Throughput[w]
+				if c.BytesDown != tc.wantDown || tp.BytesDown != tc.wantDown {
+					t.Errorf("%s: bytes_down counts/throughput = %d/%d, want %d", w, c.BytesDown, tp.BytesDown, tc.wantDown)
+				}
+				if c.BytesUp != tc.wantUp || tp.BytesUp != tc.wantUp {
+					t.Errorf("%s: bytes_up counts/throughput = %d/%d, want %d", w, c.BytesUp, tp.BytesUp, tc.wantUp)
+				}
+			}
+		})
+	}
+}
