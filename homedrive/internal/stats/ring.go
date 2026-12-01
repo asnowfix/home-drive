@@ -43,12 +43,14 @@ type bucket struct {
 	Starts    int64 `json:"st,omitempty"`
 }
 
-// addTo accumulates b into c.
+// addTo accumulates b into c. Byte totals are clamped at 0: buckets
+// persisted by builds that summed rclone's unknown size (-1) can be
+// negative, and are corrected here at read time rather than rewritten.
 func (b *bucket) addTo(c *homedrive.Counts) {
 	c.FilesUp += b.FilesUp
 	c.FilesDown += b.FilesDown
-	c.BytesUp += b.BytesUp
-	c.BytesDown += b.BytesDown
+	c.BytesUp += max(b.BytesUp, 0)
+	c.BytesDown += max(b.BytesDown, 0)
 	c.Errors += b.Errors
 	c.ErrorsUp += b.ErrorsUp
 	c.ErrorsDown += b.ErrorsDn

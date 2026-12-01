@@ -157,17 +157,20 @@ func (t *Tracker) Record(o syncer.Outcome) {
 
 // recordSuccess applies a successful outcome. Callers hold t.mu.
 func (t *Tracker) recordSuccess(o syncer.Outcome, at time.Time) {
+	// rclone reports size -1 for objects of unknown size (e.g. exported
+	// Google Docs): the file counts, but contributes no bytes (#201).
+	n := max(o.Bytes, 0)
 	switch o.Dir {
 	case syncer.DirUp:
 		b := t.bucketFor(at)
 		b.FilesUp++
-		b.BytesUp += o.Bytes
-		t.fine.add(at, t.cfg.Now(), o.Dir, o.Bytes)
+		b.BytesUp += n
+		t.fine.add(at, t.cfg.Now(), o.Dir, n)
 	case syncer.DirDown:
 		b := t.bucketFor(at)
 		b.FilesDown++
-		b.BytesDown += o.Bytes
-		t.fine.add(at, t.cfg.Now(), o.Dir, o.Bytes)
+		b.BytesDown += n
+		t.fine.add(at, t.cfg.Now(), o.Dir, n)
 	}
 	switch o.Op {
 	case syncer.OutPush, syncer.OutPushDelete, syncer.OutDirRename, syncer.OutBisyncPush:
