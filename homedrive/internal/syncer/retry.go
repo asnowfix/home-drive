@@ -53,6 +53,9 @@ func retryFunc(
 		if errors.Is(lastErr, ErrRootBlocked) {
 			return lastErr // retrying cannot help; the guard resumes the work
 		}
+		if errors.Is(lastErr, ErrGoogleDocument) {
+			return lastErr // a native Google document is never uploaded over (#208)
+		}
 
 		logger.Warn("attempt failed",
 			"op", desc,

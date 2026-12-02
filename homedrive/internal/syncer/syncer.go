@@ -12,6 +12,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -67,6 +68,11 @@ type Syncer struct {
 	// rootGate, if set, vetoes push work while local_root is not the synced
 	// tree (issue #170).
 	rootGate RootGate
+
+	// gdocSkips remembers the last reported state of each push skipped
+	// because Drive holds a native Google document at that path (#208).
+	gdocMu    sync.Mutex
+	gdocSkips map[string]gdocPushState
 }
 
 // Option configures a Syncer.
@@ -248,6 +254,13 @@ func (s *Syncer) handleEvent(ctx context.Context, ev Event) {
 		return // nothing was attempted: no journal change, no failure event
 	}
 	elapsed := s.nowFn().Sub(start)
+	if errors.Is(err, ErrGoogleDocument) {
+		s.skipGoogleDoc(logger, ev, err)
+		return
+	}
+	if err == nil {
+		s.clearGoogleDocSkip(ev.Path)
+	}
 	if ev.Op == OpRemove && s.recordDirRemove(ev.Path, rm, err, elapsed.Milliseconds()) {
 		return
 	}
