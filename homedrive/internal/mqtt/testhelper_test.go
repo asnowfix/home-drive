@@ -50,6 +50,11 @@ func startEmbeddedBroker(t *testing.T) (string, *mochi.Server) {
 		}
 	}()
 
+	// Deliberately not closeBrokerQuiesced: with InlineClient the mochi
+	// inline client is permanently registered in s.Clients, so Clients.Len()
+	// never drops below 1 and the helper would always wait its full 5s and
+	// fail the test (#203). Callers close their paho client first (defer or
+	// LIFO t.Cleanup), so the connect/Close overlap of #198 does not arise.
 	t.Cleanup(func() {
 		_ = s.Close()
 	})
