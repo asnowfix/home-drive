@@ -94,6 +94,11 @@ type Bisync struct {
 	// pass. Same locking as snapshot.
 	vetoed int
 
+	// skipKnown is the set of skips (Google-document pushes, dangling
+	// shortcuts) reported by the previous completed pass; skipCur collects
+	// the current pass's. Same locking as snapshot. See firstSighting.
+	skipKnown, skipCur map[any]struct{}
+
 	// guardMu protects allow and block, which the HTTP control endpoint
 	// and /status read and write outside the bisync lock.
 	guardMu sync.Mutex
@@ -359,6 +364,7 @@ func (b *Bisync) syncDiffs(
 	ctx context.Context, diffs []FileDiff,
 ) (pushed, pulled, conflicts int) {
 	b.deleted = 0
+	defer b.endSkips(ctx)
 	for _, d := range diffs {
 		if ctx.Err() != nil {
 			break
@@ -374,6 +380,12 @@ func (b *Bisync) syncDiffs(
 			}
 		case DiffLocalOnly, DiffLocalChanged:
 			err := b.syncLocalToRemote(ctx, d)
+			if isGoogleDocSkip(err) {
+				if b.skipGoogleDoc(d, err) {
+					conflicts++
+				}
+				continue
+			}
 			b.recordDiff(OutBisyncPush, DirUp, d.LocalInfo.Size, d, err)
 			if err != nil {
 				b.log.Error("bisync push failed",
@@ -386,8 +398,7 @@ func (b *Bisync) syncDiffs(
 			b.recordDiff(OutBisyncPull, DirDown, d.RemoteInfo.Size, d, err)
 			if err != nil {
 				if errors.Is(err, ErrDanglingShortcut) {
-					b.log.Warn("bisync skipping dangling Drive shortcut",
-						"path", d.Path, "error", err)
+					b.skipDangling(d, err)
 					continue
 				}
 				b.log.Error("bisync pull failed",

@@ -53,6 +53,13 @@ var (
 	// journaled) instead of failing the cycle (issue #82).
 	ErrDanglingShortcut = rcloneclient.ErrDanglingShortcut
 
+	// ErrGoogleDocument is the same sentinel as
+	// rcloneclient.ErrGoogleDocument (see ErrGone above for why no adapter
+	// is used): a push would overwrite a Google-native document on Drive.
+	// Bisync skips it with one warning per state, journals nothing and
+	// never touches the document (issue #202).
+	ErrGoogleDocument = rcloneclient.ErrGoogleDocument
+
 	// ErrConflict signals a sync conflict where local and remote state
 	// diverged from what the journal expected.
 	ErrConflict = errors.New("syncer: conflict detected")
