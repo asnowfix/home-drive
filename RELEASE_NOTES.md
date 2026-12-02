@@ -1,5 +1,53 @@
 # Release notes
 
+## homedrive v0.1.2
+
+Fixes for the NAS sync agent, cut from `release/v0.1.2`. It excludes the
+desktop-mode work on `main`. Built and run on the NAS as the
+`0.1.2-issue202` and `0.1.2-issue208` release candidates.
+
+### Fixed
+
+- Local folder removal is propagated to Drive. An empty, synced Drive folder
+  whose local directory was removed is moved to the Drive trash. Folders with
+  any remaining child are kept (#174).
+- Root guard: a journal entry equal to, or escaping, `local_root` no longer
+  counts as adoption evidence. The agent blocks at start if the root is
+  missing (#173).
+- The MQTT broker connect is non-fatal at agent start. The agent starts when
+  the broker is down (#185, slice of #142).
+- Unresolved symlinks in the sync root are skipped and reported, not followed
+  (#191).
+- Throughput counters never report negative byte counts. Unknown-size objects
+  count as zero bytes (#201).
+- Pushes to Google-native documents (Sheets, Docs) are skipped and reported
+  once as a conflict instead of being retried. The Drive document is never
+  changed. The bisync pass warns once per dangling shortcut (#202, #208).
+
+### Changed
+
+- `homedrive ctl status` is readable on a terminal (`--format text|json|yaml`),
+  with sliding-window throughput over 1 m, 5 m, 1 h, 24 h and 7 d (#195).
+
+### Tests
+
+- The embedded MQTT broker is closed only after its sessions are gone, which
+  removes a data race in the broker-restart test (#198). The remaining test
+  call sites use the same helper, except the embedded-broker cleanup, whose
+  inline client never leaves the broker's client list (#203).
+
+### Known limits
+
+- Google-native documents are not synced. Local copies are reported as
+  conflicts, not uploaded.
+- A folder removal is refused while the folder holds any child on Drive, even
+  a trashed one.
+
+### Upgrade path
+
+Drop-in replacement for v0.1.1. No config, schema or wire-protocol changes
+beyond the status schema (2.2).
+
 ## homedrive v0.1.1
 
 Maintenance release. No functional changes to the sync engine, CLI, or MQTT
