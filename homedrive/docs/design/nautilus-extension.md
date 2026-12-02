@@ -97,7 +97,7 @@ No existing package changes for the extension itself.
 **Assumption A0, on which all scoping rests.** Nautilus gives a file inside the FUSE mount a native
 `file://` location, and `get_path()` returns the path under the mount point. The research note
 marks this INFERRED and UNKNOWN in practice (A7; "could not establish" item 10). A0 is the first
-item of the implementation spike and of the manual checklist (section 11). If it fails, scoping is
+item of the implementation spike and of the manual checklist (section 10). If it fails, scoping is
 redesigned before anything else.
 
 ## 6. Proposed design
@@ -184,7 +184,7 @@ gets no state.
   `nas_config`, and is skipped when that file is absent (`checks_nas.go:28-35`,
   `run.go:137-143`).
 
-The Python tests pin each of these cases (section 11).
+The Python tests pin each of these cases (section 10).
 
 ### 6.3 The extension
 
@@ -368,7 +368,7 @@ no TCP listener.**
 - At start-up, the agent checks that `runtime_dir` is owned by its UID with `mode & 0077 == 0`,
   and refuses to start otherwise.
 - After `Listen`, it `chmod`s the socket to 0600.
-- The real gate is `SO_PEERCRED`: connections from another UID are closed.
+- `SO_PEERCRED` is the check that enforces access: connections from another UID are closed.
 
 **Why not loopback TCP.**
 
@@ -553,7 +553,7 @@ under one directory in that window collapse into a single `subtree` record.
   segment *(inferred)*. Adding `lib/encoder` to the allow-list instead is Q3.
 - **Torn reads.** `_save` truncates and rewrites in place (`os.Create`, `item.go:213-227`), so a
   reader can see an empty or partial file. An empty or unparsable file gives `null`.
-- **Version pinning.** A test pins this behaviour to the rclone version in `go.mod` (section 11),
+- **Version pinning.** A test pins this behaviour to the rclone version in `go.mod` (section 10),
   so a bump that changes the format fails CI rather than drawing wrong emblems.
 
 ### 6.8 Resource budget
@@ -602,7 +602,9 @@ arm64 board.
 | + D4 | same | conflicts created by this agent show at once |
 
 With D5 alone, #153's acceptance is met except for sync issues with a reason and remote freshness.
-Sequencing is Q12; the scope added to D2 is Q13, and to D5 is Q14.
+Sequencing is Q12; the scope added to D2 is Q13, and to D5 is Q14. D4 only emits `item` records
+for the copies it creates. #153 itself owns the extension, the icons, the `homedrive-nautilus`
+package, the shared `cases.json`, the Python tests and their CI step, and the spike and checklist.
 
 ### 6.10 Packaging
 
@@ -627,7 +629,7 @@ Recommends by default, and `python3-nautilus` depends on `libnautilus-extension4
 - **`postinst`** prints `Restart Files to load the HomeDrive extension: nautilus -q`. Nautilus
   cannot reload extensions (A1), and postinst runs as root, so it must not kill user processes.
 - **A user install** puts the extension in `~/.local/share/nautilus-python/extensions/` (A1).
-  Icons in `~/.local/share/icons` are UNKNOWN to work (A3), so the docs also name
+  Whether icons in `~/.local/share/icons` work is UNKNOWN (A3), so the docs also name
   `~/.icons/hicolor/` *(to verify)*.
 
 ## 7. Alternatives considered
@@ -667,144 +669,92 @@ Recommends by default, and `python3-nautilus` depends on `libnautilus-extension4
 
 ## 8. Consequences
 
-**Better:**
-
-- Users see what is local, pinned, waiting or broken without a terminal.
-- The same API serves `homedrive ctl` in desktop mode.
-- The socket closes the cross-user and browser attack surface of the TCP plan.
-
-**Worse:**
-
-- Python runs inside Nautilus's process. The no-I/O rule and its test mitigate this.
-- There is a dependency on rclone's internal `vfsMeta` format.
-- There are two packages to ship.
-- The column appears in the chooser everywhere.
-- Conflict state only covers siblings Nautilus has loaded.
-
-**Harder to change later:**
-
-- The `/v1` field names and `features` tokens: renaming one means a `v2`.
-- The discovery file's location and schema. The equal-version `Depends` keeps both sides in step.
+**Better:** state without a terminal; one API also serving `homedrive ctl`; no cross-user or browser
+surface. **Worse:** Python inside Nautilus (mitigated by the no-I/O rule); rclone `vfsMeta` dependency;
+two packages; a global column; loaded-sibling conflicts only. **Harder to change:** `/v1` names,
+`features` tokens, and the discovery file's location and schema (pinned by equal-version `Depends`).
 
 ## 9. Cross-cutting concerns
 
-**Security.**
-
-- The socket checks of 6.6.1.
-- Validated inputs: path rules, batch caps, a 1 MiB body limit, and `ReadHeaderTimeout` as in
-  `internal/http`.
-- Pin and unpin are the only mutations. Nothing deletes, evicts or writes user data.
-- `notify-send` gets an argument list (never a shell) and escaped markup.
-- Labels double their underscores.
-- `vfsMeta` is opened with `O_NOFOLLOW|O_NONBLOCK`.
+**Security.** Access control is in 6.6.1, and escaping and `O_NOFOLLOW|O_NONBLOCK` in 6.4 and 6.7.
+In addition, every request is validated (path rules, batch caps, a 1 MiB body limit, and
+`ReadHeaderTimeout` as in `internal/http`). Pin and unpin are the only mutations. No endpoint
+deletes, evicts or writes user data.
 
 **Privacy.**
 
 - Paths cross only the private socket, and `issue.message` is at most 256 B.
-- Neither side logs file contents. The agent logs paths only at DEBUG. The extension logs only
-  connection changes, unless `HOMEDRIVE_NAUTILUS_DEBUG=1` is set.
+- Neither side logs file contents.
+- The agent logs paths only at DEBUG.
+- The extension logs only connection changes, unless `HOMEDRIVE_NAUTILUS_DEBUG=1` is set.
 - No new data goes to Google, so `docs/legal/` is unaffected.
 
-**Observability.**
+**Observability.** Logs are slog JSON with `op=control`. `/metrics` gains request, ring-overflow
+and waiter counters. The MQTT entities stay D5's (desktop-mode.md §8.6).
 
-- slog JSON with `op=control`.
-- `/metrics` gains request, ring-overflow and waiter counters.
-- The MQTT entities stay D5's (desktop-mode.md §8.6).
+**Failure modes.**
 
-**Failure modes:**
+- **Agent hung, pin hangs, agent down, version skew:** see the thread table and agent lifecycle
+  in 6.3.
+- **Drive unreachable:** see the endpoint table in 6.6.2.
+- **Ring overflow:** see 6.6.4.
+- **Torn `vfsMeta`:** see 6.7.
+- **Hung FUSE mount:** only Nautilus's own listing hangs; the extension adds no I/O to it.
+- **Agent crash leaving a dead mount:** the socket refuses connections, so the extension shows
+  "not running".
 
-| Failure | What happens |
-|---|---|
-| Agent hung | Two status timeouts, then "not running". Nautilus is unaffected. |
-| A pin hangs | "Pin failed" after 25 s, with no change to the connection state. |
-| FUSE mount hung | Only Nautilus's own listing hangs; the extension adds no I/O. |
-| Crash leaves a dead mount | The socket is refused, so "not running". |
-| Ring overflow | A rate-limited resync. |
-| Torn `vfsMeta` | `cache: null`. |
-| Drive unreachable | Status is unaffected; pin returns 503. |
+**Rollout.** A new listener and a new package, with nothing to migrate. Rollback means removing
+`homedrive-nautilus`.
 
-**Rollout.** A new listener and a new package, with nothing to migrate. Rollback is removing
-`homedrive-nautilus`. Version skew shows "agent version not supported".
-
-## 10. Impact on existing conventions (deviations to accept)
-
-1. A Unix socket replaces `127.0.0.1:6091`, and TCP `/metrics` scraping goes away (Q1).
-   desktop-mode.md §8.1, §8.6 and §10 each get a one-line update in D5's PR.
-2. `/v1/mount`, `/v1/pin` and `/v1/unpin` replace `/status`, `/pin` and `/unpin` (Q15).
-3. "Disabled, with a tooltip" becomes labels plus notifications (Q4).
-4. A separate `homedrive-nautilus` package replaces `Recommends: python3-nautilus` (Q2).
-5. The column is visible in the chooser outside the mount (Q5).
-6. The mount root entry shows the mount-level emblem in its parent folder (Q11).
-7. Remote freshness is bounded by `poll_interval` (30 s), and is available only with D2 (Q16).
-8. A `runtime_dir` override hides the agent unless Nautilus has `HOMEDRIVE_RUNTIME_DIR` (Q17).
-9. `rc.Calls.Get("vfs/queue")` is called in process, via `fs/rc`, which `internal/desktop` already
-   allows (desktop-mode.md §6).
-10. AGENTS.md's Python rules (stdlib only, `python3 -I`) apply to the tests and to CI. The
-    extension uses the stdlib plus `gi`, which nautilus-python provides.
-
-## 11. Test strategy and confirmation
+## 10. Test strategy and confirmation
 
 **Spike first** (Ubuntu 26.04, Nautilus 50.2.2):
 
-- Confirm A0: a file in a FUSE mount under `$HOME` has the `file` scheme and the expected path.
-- Check that `GLib.idle_add` works from a thread.
-- Check whether weak references to `NautilusFileInfo` work.
+1. Confirm A0: a file in a FUSE mount under `$HOME` has the `file` scheme and its path under the
+   mount.
+2. Check that `GLib.idle_add` works from a worker thread.
+3. Check weak references to `NautilusFileInfo`.
 
-**Python tests** (`python3 -I -m unittest discover -s homedrive/nautilus/tests`, a new CI step,
-stdlib `unittest`):
+**No-I/O guard.** A Python test runs every provider method on fake `NautilusFileInfo` objects while
+`socket.socket`, `open`, `os.stat`, `os.lstat` and `os.path.realpath` are patched to raise.
 
-- **Path mapping:**
-  - root, child and deep child, plus the resolved alias;
-  - `HomeDrive2`;
-  - a NAS `local_root` and a test instance's tree;
-  - a non-`file` scheme and a non-UTF-8 path;
-  - discovery files that name `/` or `$HOME`, are missing or are malformed;
-  - the `HOMEDRIVE_RUNTIME_DIR` override.
-- **The `.old.<N>` rule:** against the shared `cases.json`, with base and copy arriving in either
-  order.
-- **The client,** against a fake `socketserver.UnixStreamServer` with
-  `http.server.BaseHTTPRequestHandler`:
-  - batching by count and by bytes, and halving on a 413;
-  - two status timeouts give `agent_down`, while a pin timeout does not;
-  - epoch change and resync, with the rate limit;
-  - the lost-update re-enqueue;
-  - the starting cursor taken from `/v1/mount`;
-  - a 409 `pin_limit` produces the refusal text and the `Last pin refused` line;
-  - `api: v2` gives `unsupported`.
-- **Caps:** every model cap, and the queue's drop-oldest rule, hold at cap + 1.
-- **No-I/O guard:** the provider methods run on fake `NautilusFileInfo` objects while
-  `socket.socket`, `open`, `os.stat`, `os.lstat` and `os.path.realpath` are patched to raise.
+**Python tests** run with `python3 -I -m unittest discover -s homedrive/nautilus/tests` as a new CI
+step, using stdlib `unittest` against a fake `socketserver.UnixStreamServer`. They cover:
 
-**Go tests** follow AGENTS.md: table-driven `TestXxx_Case`, one `_test.go` per file, no Google
-calls.
+- path mapping: root, the resolved alias, `HomeDrive2`, a NAS `local_root`, a test tree,
+  non-`file` and non-UTF-8 paths, discovery files naming `/` or `$HOME`, missing or malformed
+  files, and the env override;
+- the shared `.old.<N>` `cases.json`, in either arrival order;
+- batching by count and bytes, and halving on 413;
+- `agent_down` from status timeouts only, never from pin timeouts;
+- resync and its rate limit, the lost-update re-enqueue, and the starting cursor;
+- the refusal text and the `Last pin refused` line;
+- `unsupported` when the agent reports `api: v2`;
+- every cap at cap + 1.
 
-- **Handlers,** over `httptest` and a real Unix listener in `t.TempDir()`:
-  - a peer-UID mismatch is rejected (UID injected);
-  - a bad runtime-dir owner or mode is refused;
-  - the socket mode is 0600;
-  - 501 paths give 413;
-  - a missed deadline gives `cache: null`;
-  - path validation;
-  - 409 bodies carry the numbers;
-  - absorption does not double-count;
-  - long-poll wake-up and timeout;
-  - `resync` on overflow and on a stale epoch;
-  - more than 64 records collapse into `subtree`;
-  - 429 for too many waiters.
-- **Ring and tables** at cap + 1, and the ticker stopping when no client is connected.
-- **The queue diff,** with an injected rc function, including `upload_retrying`.
-- **`CacheProbe`,** against a real local-backend VFS. The precedent is
-  `internal/desktop/mounter_rclone_test.go:18`, which imports `backend/local` in a `_test.go`;
-  the CI backend grep excludes tests. The test reads part of a file, then all of it, and expects
-  `partial`, then `full`, plus empty and torn metadata files.
-- **D2:** `ChangeNotify` chaining.
+**Go tests** follow AGENTS.md (table-driven, one `_test.go` per file, no Google calls). Handler tests
+run over `httptest` and a real Unix listener in `t.TempDir()`. They cover:
 
-Run order: `make test`, then `orb run -m dev -- go test -race ./homedrive/...`.
+- peer UID, runtime-dir owner and mode, and the 0600 socket;
+- 413, the deadline yielding `cache: null`, and path validation;
+- 409 bodies, and pin absorption;
+- long-poll wake-up and timeout, resync on overflow and on a stale epoch, the 64-record collapse,
+  and 429;
+- ring and table caps, the ticker stopping with no client, and the queue diff (with
+  `upload_retrying`);
+- `CacheProbe` against a real local-backend VFS: partial, then full, then empty and torn
+  metadata. The precedent is `internal/desktop/mounter_rclone_test.go:18`, which imports
+  `backend/local` in a `_test.go`, and the CI backend grep excludes tests.
+- D2 adds a `ChangeNotify` chaining test.
 
-**Manual checklist** (Ubuntu 26.04, Nautilus 50.2.2). Use only an **isolated** desktop-mode
-instance, per `homedrive/docs/live-testing.md`. It has its own token file, mount point,
-`state_dir`, `runtime_dir` and cache dir, and a scratch Drive folder as `remote`. Start Nautilus
-with `HOMEDRIVE_RUNTIME_DIR` after `nautilus -q`. Never touch the live agent.
+Run `make test`, then `orb run -m dev -- go test -race ./homedrive/...`. Reviewers also check that
+no provider path does I/O, that every cap is a named constant, and that the rclone import greps
+pass.
+
+**Manual checklist** (Ubuntu 26.04, Nautilus 50.2.2). Use only an **isolated** desktop-mode instance,
+per `homedrive/docs/live-testing.md`. It needs its own token file, mount point, `state_dir`,
+`runtime_dir` and cache dir, and a scratch Drive folder as `remote`. Start Nautilus with
+`HOMEDRIVE_RUNTIME_DIR` after `nautilus -q`. Never touch the live agent.
 
 1. A0 holds: items in the mount get state.
 2. Every emblem renders.
@@ -812,78 +762,71 @@ with `HOMEDRIVE_RUNTIME_DIR` after `nautilus -q`. Never touch the live agent.
    shows only the offline emblem, and only while the agent is down.
 4. Pin and Unpin work for single and multiple selections. A refusal shows its numbers, both in
    the notification and in the menu. An inherited pin shows "Pinned via".
-5. A write then close shows "Waiting to upload" within about 2.5 s, and it clears after the
-   upload.
+5. A write then close shows "Waiting to upload" within about 2.5 s, and the emblem clears after
+   the upload.
 6. With the agent stopped there is one "not running" item. After a restart, state returns without
    restarting Nautilus.
 7. A 10,000-file folder scrolls without stutter, and Nautilus is idle afterwards.
 8. The column is off by default and empty outside the mount.
 9. A `.old.1` sibling makes both files show conflict.
 
-**Review questions:**
+## 11. Open questions (recommended default in bold)
 
-- Does any provider method, or anything it calls synchronously, do I/O?
-- Is every cap a named constant?
-- Do the CI rclone import greps still pass?
+Questions marked *deviation* change what the issue or desktop-mode.md says. Two conventions are
+extended without deviating:
 
-## 12. Phase ownership (sketch)
+- `rc.Calls.Get("vfs/queue")` runs in process through `fs/rc`, which `internal/desktop` already
+  allows (desktop-mode.md §6).
+- AGENTS.md's Python rules (stdlib only, `python3 -I`) apply to the tests and CI. The extension
+  itself uses the stdlib plus `gi`.
 
-- **D5 (#180):**
-  - the socket listener and its checks;
-  - the discovery file and lock;
-  - `/v1/*` with D5's `features`;
-  - the ring, the ticker and the queue snapshot;
-  - `CacheProbe`;
-  - the pin store and pinner, with absorption;
-  - `homedrive ctl` over the socket;
-  - the desktop-mode.md updates (Q14).
-- **D2 (#177):** `IssueTable`, the `ChangeNotify` tee, `Remove` records and `drive.reachable`
-  (Q13).
-- **D4 (#179):** `item` records for the copies it creates.
-- **#153:**
-  - the extension and its icons;
-  - the `homedrive-nautilus` package;
-  - the shared `cases.json`;
-  - the Python tests and their CI step;
-  - the spike and checklist results.
-
-## 13. Open questions (recommended default in bold)
-
-1. **Q1. Transport.** **A Unix socket at `<runtime_dir>/control.sock`, with no TCP listener**, so
-   no Prometheus scraping of `/metrics`. The alternative is `127.0.0.1:6091` with a mandatory
-   token.
-2. **Q2. Packaging.** **A separate `homedrive-nautilus` package**, not `Recommends:
-   python3-nautilus` on `homedrive`.
+1. **Q1. Transport** (*deviation* from D5's issue text). **Unix socket at
+   `<runtime_dir>/control.sock`, with no TCP listener.** This gives up Prometheus scraping of
+   `/metrics`. desktop-mode.md §8.1, §8.6 and §10 get one-line updates in D5's PR. The
+   alternative is `127.0.0.1:6091` with a mandatory token.
+2. **Q2. Packaging** (*deviation* from the issue's `Recommends: python3-nautilus` on
+   `homedrive`). **A separate `homedrive-nautilus` package.**
 3. **Q3. Read rclone's internal `vfsMeta` for cached and partial state?** **Yes, with a
    version-pinned test, and `null` for names that may encode differently.** The alternatives are
    adding `lib/encoder` to the allow-list, or cutting the states (A3).
-4. **Q4. Labels plus notifications in place of tooltips?** **Yes.**
-5. **Q5. The column.** **Keep it, off by default and empty outside the mount**, rather than cut it.
-6. **Q6. "Pending download" as the pinner's warm-up queue only?** **Yes**, rather than cutting the
-   state.
+4. **Q4. Labels plus notifications in place of tooltips** (*deviation* from the issue's
+   acceptance)? **Yes.**
+5. **Q5. The column** (*deviation*: it shows in the column chooser outside the mount). **Keep it,
+   off by default and empty outside the mount**, rather than cut it.
+6. **Q6. Should "pending download" mean the pinner's warm-up queue only?** **Yes**, rather than
+   cutting the state.
 7. **Q7. Command set.** **Keep Pin/Unpin and Show sync issue; defer Download now, Sync now and
    Open in Google Drive; cut Show conflict copies.**
 8. **Q8. Cut "Free up space"?** This accepts that no user-triggered eviction exists, and that
    unpinned files leave the cache only under size pressure. **Yes**, until rclone exports a safe
    single-item eviction.
 9. **Q9. Open in Google Drive** (a bounded `/v1/drive-link`: 5 s, one lookup at a time). **Defer
-   to a follow-up issue after #153.**
+   it to a follow-up issue after #153.**
 10. **Q10. Pinning a large folder.** **Synchronous, with a 20 s deadline and `sizing_timeout`
     beyond it.** The alternative is an async pin whose result arrives through the change feed.
-11. **Q11. Should the mount root entry show the mount-level emblem in its parent folder, with no
-    menu and no column?** This deviates from "no emblem anywhere else". **Yes.**
-12. **Q12. Sequencing of #153.** Either (a) #153 is blocked by #177 and #179, with full
-    acceptance, or (b) #153 ships after D5 with first-release acceptance relaxed (no sync-issue
-    reasons, no remote freshness). **(b).**
+11. **Q11. The mount root entry shows the mount-level emblem in its parent folder, with no menu
+    and no column** (*deviation* from "no emblem anywhere else")? **Yes.**
+12. **Q12. Sequencing of #153.** Either (a) #153 is blocked by #177 and #179 and keeps its full
+    acceptance, or (b) #153 ships after D5 with first-release acceptance relaxed: no sync-issue
+    reasons, no remote freshness. **(b).**
 13. **Q13. Scope added to D2 (#177)**, whose phase text is "GuardFs + bounded timeouts":
     `IssueTable`, the `ChangeNotify` tee, `Remove` records and `drive.reachable`. **Add them to
     #177.**
-14. **Q14. Scope added to D5 (#180):** the discovery file and lock, the `/v1` API, the ring and
-    ticker, `CacheProbe`, and `homedrive ctl` over the socket. **Add them to #180.**
-15. **Q15. A versioned API path** (this design's choice), renaming desktop-mode.md §8.1's
-    `/status`, `/pin` and `/unpin`. **Yes.**
-16. **Q16. Remote-change freshness** relaxed from "a few seconds" to the poll interval (30 s), and
-    only with D2. **Accept.**
-17. **Q17. A `runtime_dir` override hides the agent from the extension**, unless Nautilus has
-    `HOMEDRIVE_RUNTIME_DIR`. **Accept, and document it.**
+14. **Q14. Scope added to D5 (#180):**
+    - the socket listener and its checks;
+    - the discovery file and lock;
+    - the `/v1` API;
+    - the ring and ticker, and the queue snapshot;
+    - `CacheProbe`;
+    - the pin store and pinner, with absorption;
+    - `homedrive ctl` over the socket;
+    - the desktop-mode.md updates.
+
+    **Add them to #180.**
+15. **Q15. A versioned API path** (this design's choice; *deviation* from desktop-mode.md §8.1),
+    renaming `/status`, `/pin` and `/unpin`. **Yes.**
+16. **Q16. Remote-change freshness** (*deviation* from the issue's "few seconds") relaxed to the
+    poll interval (30 s), and only with D2. **Accept.**
+17. **Q17. A `runtime_dir` override hides the agent from the extension** unless Nautilus has
+    `HOMEDRIVE_RUNTIME_DIR` (*deviation*: a documented limitation). **Accept, and document it.**
 18. **Q18. Cap on pinned roots** (D5). **256.**
