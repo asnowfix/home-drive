@@ -59,7 +59,9 @@ func startBroker(t *testing.T) *mqttserver.Server {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	t.Cleanup(func() { _ = srv.Close() })
+	// t.Cleanup is LIFO: callers register their client Close after this, so
+	// the client is gone before the broker is closed (#198, #203).
+	t.Cleanup(func() { closeBrokerQuiesced(t, srv) })
 	return srv
 }
 
@@ -124,6 +126,8 @@ func newBrokerOnAddr(t *testing.T, hostPort string) *mqttserver.Server {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+			// Readiness probe failed and no client ever connected to this
+			// broker, so there is no session to quiesce; close it directly.
 			_ = srv.Close()
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -340,10 +344,10 @@ func TestAutoReconnect_AfterBrokerRestart(t *testing.T) {
 	if srv == nil {
 		t.Fatal("could not start initial broker")
 	}
-	// srv.Close() runs in t.Cleanup — by then the proxy has already closed
-	// the broker connections so all session goroutines have exited and
-	// ClientsWg.Wait() returns immediately without any race.
-	t.Cleanup(func() { _ = srv.Close() })
+	// Runs in t.Cleanup, after the proxy (registered below, so closed first)
+	// has dropped the broker connections; the helper then waits for the
+	// broker to observe the disconnects before closing it.
+	t.Cleanup(func() { closeBrokerQuiesced(t, srv) })
 
 	// paho connects to the proxy, which forwards to the real broker.
 	proxy := newBrokerProxy(t, hostPort)
@@ -386,7 +390,7 @@ func TestAutoReconnect_AfterBrokerRestart(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = client.Close(ctx)
-		_ = srv2.Close()
+		closeBrokerQuiesced(t, srv2)
 		t.Skip("could not rebind proxy")
 	}
 
@@ -406,7 +410,7 @@ func TestAutoReconnect_AfterBrokerRestart(t *testing.T) {
 		t.Errorf("Close() error: %v", err)
 	}
 
-	_ = srv2.Close()
+	closeBrokerQuiesced(t, srv2)
 }
 
 func TestClose_Clean(t *testing.T) {
