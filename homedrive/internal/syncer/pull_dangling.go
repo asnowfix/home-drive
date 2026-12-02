@@ -12,10 +12,17 @@ type danglingKey struct {
 }
 
 func newDanglingKey(ch Change) danglingKey {
-	k := danglingKey{path: ch.Path}
-	if ch.Object != nil {
-		k.remoteID = ch.Object.RemoteID
-		k.modTime = ch.Object.ModTime.UnixNano()
+	return newDanglingKeyFor(ch.Path, ch.Object)
+}
+
+// newDanglingKeyFor builds the key from a path and its remote object (nil
+// allowed). Shared by the Puller and Bisync so both warn once per shortcut
+// state.
+func newDanglingKeyFor(path string, obj *RemoteObject) danglingKey {
+	k := danglingKey{path: path}
+	if obj != nil {
+		k.remoteID = obj.RemoteID
+		k.modTime = obj.ModTime.UnixNano()
 	}
 	return k
 }
