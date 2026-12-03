@@ -15,6 +15,23 @@ import hd_engine
 import hd_model as mdl
 
 
+class LibPathTest(unittest.TestCase):
+    def test_env_override_beats_sibling_lib(self):
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            saved = list(sys.path)
+            sys.path[:] = [p for p in sys.path if p != support.LIB_DIR]
+            try:
+                with mock.patch.dict(os.environ, {"HOMEDRIVE_NAUTILUS_LIB": d}):
+                    support.load_extension()
+                self.assertEqual(sys.path[0], d)
+                self.assertIn(support.LIB_DIR, sys.path)
+                self.assertLess(sys.path.index(d), sys.path.index(support.LIB_DIR))
+            finally:
+                sys.path[:] = saved
+
+
 class DisplayTest(unittest.TestCase):
     def display(self, item, features=None):
         m = mdl.Model()

@@ -93,6 +93,11 @@ scp dist/homedrive user@pi:/usr/local/bin/
 # (see linux/ directory for packaging files)
 ```
 
+### Nautilus integration (desktop mode, optional)
+
+Emblems and Pin / Unpin for the `homedrive mount` desktop mount ship as a
+separate package, `homedrive-nautilus`. See `docs/nautilus.md`.
+
 ### Run
 
 ```bash

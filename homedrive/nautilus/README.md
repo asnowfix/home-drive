@@ -12,6 +12,7 @@ mount.
 | `lib/hd_model.py` | Model (states, live files, copies) and the emblem and column table. |
 | `lib/hd_engine.py` | Worker threads, batching, change watcher, agent lifecycle. |
 | `lib/hd_post.py` | Main-loop delivery (`Poster`), `notify-send` (`Notifier`), refusal text. |
+| `icons/` | The seven `emblem-homedrive-*.svg` emblems (hicolor `scalable/emblems`). |
 | `tests/` | stdlib `unittest` against a fake agent. |
 
 nautilus-python imports every `.py` in the extension directory, so `lib/`
@@ -33,3 +34,5 @@ worker thread proves unsafe.
 
 The `.old.<N>` rule is ported from `internal/oldsuffix`; both ports run
 `internal/oldsuffix/testdata/cases.json`.
+
+Packaging, user install and the manual test checklist: `homedrive/docs/nautilus.md`.

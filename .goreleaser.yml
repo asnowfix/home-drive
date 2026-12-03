@@ -53,6 +53,59 @@ nfpms:
     scripts:
       postinstall: homedrive/linux/postinst.sh
 
+  # Optional Nautilus integration (#153). No binary: a meta package carrying
+  # only the extension, its pure-Python lib and the emblem icons. Kept apart
+  # from `homedrive` so a headless NAS never pulls in Nautilus and GTK: do NOT
+  # add Recommends: python3-nautilus to the homedrive package.
+  - id: homedrive-nautilus
+    ids:
+      - homedrive
+    package_name: homedrive-nautilus
+    vendor: asnowfix
+    homepage: https://github.com/asnowfix/home-drive
+    maintainer: asnowfix
+    description: Nautilus emblems, status column and Pin/Unpin menu for the HomeDrive desktop mount
+    license: MIT
+    formats:
+      - deb
+    meta: true
+    dependencies:
+      - homedrive (>= 0.1.0)
+      - python3-nautilus
+    recommends:
+      - libnotify-bin
+    contents:
+      # Only the extension goes in the nautilus-python directory, which
+      # imports every .py it finds there.
+      - src: homedrive/nautilus/homedrive_nautilus.py
+        dst: /usr/share/nautilus-python/extensions/homedrive_nautilus.py
+      # The pure-Python part; the extension looks here (HOMEDRIVE_NAUTILUS_LIB
+      # overrides).
+      - src: homedrive/nautilus/lib/hd_base.py
+        dst: /usr/share/homedrive/nautilus/hd_base.py
+      - src: homedrive/nautilus/lib/hd_engine.py
+        dst: /usr/share/homedrive/nautilus/hd_engine.py
+      - src: homedrive/nautilus/lib/hd_model.py
+        dst: /usr/share/homedrive/nautilus/hd_model.py
+      - src: homedrive/nautilus/lib/hd_post.py
+        dst: /usr/share/homedrive/nautilus/hd_post.py
+      - src: homedrive/nautilus/icons/emblem-homedrive-issue.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-issue.svg
+      - src: homedrive/nautilus/icons/emblem-homedrive-conflict.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-conflict.svg
+      - src: homedrive/nautilus/icons/emblem-homedrive-upload.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-upload.svg
+      - src: homedrive/nautilus/icons/emblem-homedrive-download.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-download.svg
+      - src: homedrive/nautilus/icons/emblem-homedrive-pinned.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-pinned.svg
+      - src: homedrive/nautilus/icons/emblem-homedrive-cached.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-cached.svg
+      - src: homedrive/nautilus/icons/emblem-homedrive-offline.svg
+        dst: /usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-offline.svg
+    scripts:
+      postinstall: homedrive/linux/nautilus-postinst.sh
+
 archives:
   - id: homedrive
     ids:
