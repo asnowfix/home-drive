@@ -237,6 +237,14 @@ class Engine:
             return
         kind, batch = job
         try:
+            self._status_job(kind, batch)
+        except Exception:
+            if batch:   # release the paths so they are not stuck in inflight
+                self._main(self._drop, batch)
+            raise
+
+    def _status_job(self, kind, batch):
+        try:
             if kind == "mount":
                 code, doc = self._sclient.request("GET", "/v1/mount", timeout=base.STATUS_TIMEOUT)
             else:
@@ -318,6 +326,7 @@ class Engine:
             return
         if self.refetch_kind and self.clock() - self.last_refetch >= base.RESYNC_MIN_INTERVAL:
             self._main(self._refetch, self.refetch_kind)
+        self.reconnect_evt.clear()   # before the request: a reconnect landing meanwhile stays set
         gen = self.gen
         client = getattr(self, "_wclient", None)
         if client is None or client.socket_path != self.socket_path:
@@ -333,7 +342,6 @@ class Engine:
         if code != 200 or not isinstance(doc, dict):
             self._wfail += 1
             self._set_mount_dirty()   # let the status connection decide agent_down
-            self.reconnect_evt.clear()
             self.reconnect_evt.wait(min(2 ** (self._wfail - 1), base.BACKOFF_MAX))
             return
         self._wfail = 0

@@ -251,6 +251,24 @@ class MalformedReplyTest(EngineCase):
             self.assertFalse(h.connect())
         self.assertEqual(h.model.status, "connecting")
 
+    def test_status_step_that_raises_releases_its_batch(self):
+        self.e.request("a")
+        with mock.patch.object(self.e, "_status_job", side_effect=ValueError("x")):
+            with self.assertRaises(ValueError):
+                self.e.status_step()
+        self.h.pump()
+        self.assertEqual(self.e.inflight, set())
+
+    def test_reconnect_during_a_watcher_request_is_not_lost(self):
+        def request(*a, **kw):
+            self.e.reconnect_evt.set()       # a reconnect lands while the poll is in flight
+            raise base.AgentError("timeout")
+
+        self.e._wclient = mock.Mock(socket_path=self.e.socket_path, request=request)
+        start = time.monotonic()
+        self.e.watch_step()                  # the backoff wait (1 s) must return at once
+        self.assertLess(time.monotonic() - start, 0.5)
+
     def test_paths_beyond_a_short_items_list_leave_dirty_and_inflight(self):
         self.e.request("a")
         self.e.request("b")

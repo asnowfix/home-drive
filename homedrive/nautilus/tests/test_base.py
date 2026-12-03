@@ -87,6 +87,14 @@ class DiscoveryTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(self.doc(**kw))
 
+    def test_mount_under_home_is_accepted(self):
+        home = os.path.normpath(os.path.expanduser("~"))
+        mine = home + "/HomeDrive"
+        self.assertEqual(self.doc(mount_point=mine, mount_point_resolved=mine).mounts, (mine,))
+        self.assertEqual(self.doc(mount_point=mine, mount_point_resolved="/data/hd/HomeDrive").mounts,
+                         (mine, "/data/hd/HomeDrive"))
+        self.assertEqual(self.doc(mount_point=mine, mount_point_resolved=None).mounts, (mine,))
+
     def test_unusable_resolved_alias_is_ignored(self):
         for bad in (None, 3, "relative"):
             with self.subTest(bad):
