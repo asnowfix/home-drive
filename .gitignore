@@ -32,3 +32,6 @@ go.work.sum
 
 # Logs
 *.log
+
+# Python bytecode (homedrive/nautilus)
+__pycache__/
