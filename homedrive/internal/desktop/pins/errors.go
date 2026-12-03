@@ -18,6 +18,9 @@ var (
 	ErrDriveUnreachable = errors.New("pins: Drive is unreachable")
 	// ErrTooManyPins: the request would exceed MaxRoots (409 too_many_pins).
 	ErrTooManyPins = errors.New("pins: too many pinned items")
+	// ErrBusy: the pin set changed under the request three times in a row,
+	// so it could not be applied; retrying is safe (409 conflict_retry).
+	ErrBusy = errors.New("pins: the pin set kept changing during the request")
 	// ErrStopped: the service is shutting down.
 	ErrStopped = errors.New("pins: shutting down")
 )

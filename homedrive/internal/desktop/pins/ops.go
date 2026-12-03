@@ -71,12 +71,15 @@ func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 		if err := s.measureNeeded(ctx, parent, req, sizes, finish); err != nil {
 			return Result{}, err
 		}
+		if s.beforeApply != nil {
+			s.beforeApply(attempt)
+		}
 		res, missing, err := s.applyPin(req, sizes)
 		if !missing {
 			return res, err
 		}
 	}
-	return Result{}, errors.New("pins: the pin set kept changing during the request, try again")
+	return Result{}, ErrBusy
 }
 
 // measureNeeded sizes the paths that are not pinned in the current set and

@@ -13,6 +13,7 @@ const (
 	CodeInvalidPath       = "invalid_path"
 	CodePinLimit          = "pin_limit"
 	CodeTooManyPins       = "too_many_pins"
+	CodeConflictRetry     = "conflict_retry"
 	CodePinnedByAncestor  = "pinned_by_ancestor"
 	CodeNotPinned         = "not_pinned"
 	CodeSizingTimeout     = "sizing_timeout"
@@ -124,6 +125,8 @@ func (s *Service) writeErr(w http.ResponseWriter, err error) {
 		control.WriteError(w, http.StatusBadRequest, CodeInvalidPath, err.Error())
 	case errors.Is(err, ErrTooManyPins):
 		control.WriteError(w, http.StatusConflict, CodeTooManyPins, err.Error())
+	case errors.Is(err, ErrBusy):
+		control.WriteError(w, http.StatusConflict, CodeConflictRetry, "the pin set changed during the request; try again")
 	case errors.Is(err, ErrSizingTimeout):
 		control.WriteError(w, http.StatusServiceUnavailable, CodeSizingTimeout, "sizing the folder took too long; nothing was pinned")
 	case errors.Is(err, ErrDriveUnreachable):

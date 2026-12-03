@@ -257,6 +257,11 @@ func (p *pinner) decide(path string, e Entry, last time.Time) action {
 	}
 	switch in.State {
 	case cacheprobe.Full:
+		// Only the size is compared. The metadata's ModTime is the time rclone
+		// last touched the item, not the remote modification time, so it
+		// cannot be compared with the listing. A same-size edit waits for
+		// rclone's own fingerprint check on the next open (best effort, as
+		// desktop-mode.md section 8.2 accepts).
 		if in.Size != e.Size {
 			return actRead
 		}

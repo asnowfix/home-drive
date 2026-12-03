@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -252,5 +253,14 @@ func TestHandlers_BatchAtTheLimit(t *testing.T) {
 	// One more byte is over the limit.
 	if status, m := post(t, c, "/v1/pin", `{"paths":["f100"]}`); status != 409 || m["code"] != "pin_limit" {
 		t.Errorf("past the limit: status %d body %v", status, m)
+	}
+}
+
+func TestHandlers_ConflictRetry(t *testing.T) {
+	s := newSvc(t, newFakeFS(testTree()), 256*gib, nil)
+	rec := httptest.NewRecorder()
+	s.writeErr(rec, ErrBusy)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"conflict_retry"`) {
+		t.Errorf("ErrBusy = %d %s, want 409 conflict_retry", rec.Code, rec.Body.String())
 	}
 }

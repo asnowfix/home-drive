@@ -213,3 +213,27 @@ func TestUnpin_Cases(t *testing.T) {
 		})
 	}
 }
+
+func TestPin_BusyAfterThreeAttempts(t *testing.T) {
+	files := map[string]int64{"A/x": 1, "B/x": 1, "C/x": 1}
+	s := newSvc(t, newFakeFS(files), gib, nil)
+	if _, err := s.Pin(context.Background(), []string{"A", "B", "C"}); err != nil {
+		t.Fatal(err)
+	}
+	// Each attempt, a different folder is unpinned between the sizing and
+	// the commit, so a new path needs sizing every time.
+	calls := 0
+	s.beforeApply = func(attempt int) {
+		calls++
+		if _, err := s.Unpin(context.Background(), []string{[]string{"A", "B", "C"}[attempt]}); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err := s.Pin(context.Background(), []string{"A/x", "B/x", "C/x"})
+	if !errors.Is(err, ErrBusy) || calls != maxPinAttempts {
+		t.Fatalf("err = %v after %d attempts, want ErrBusy after %d", err, calls, maxPinAttempts)
+	}
+	if got := s.Roots(); len(got) != 0 {
+		t.Errorf("roots = %v, want none (all three were unpinned, nothing pinned)", got)
+	}
+}

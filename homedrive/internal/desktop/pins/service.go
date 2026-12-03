@@ -103,6 +103,9 @@ type Service struct {
 	mu    sync.RWMutex
 	roots map[string]int64 // pinned root -> bytes at last sizing or pass
 
+	// beforeApply is a test hook run between sizing and applying a pin.
+	beforeApply func(attempt int)
+
 	onChange atomic.Pointer[func(path string, subtree bool)]
 	pn       pinner
 }
