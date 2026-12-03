@@ -27,7 +27,7 @@ func TestLoad_Defaults(t *testing.T) {
 		got, want any
 	}{
 		{"remote", c.Remote, "gdrive:"},
-		{"mount", c.MountPoint, "/home/u/GoogleDrive"},
+		{"mount", c.MountPoint, "/home/u/HomeDrive"},
 		{"token", c.TokenFile, "/home/u/.config/homedrive/rclone.conf"},
 		{"cache dir", c.Cache.Dir, "/home/u/.cache/home-drive"},
 		{"state dir", c.StateDir, "/home/u/.local/state/home-drive"},

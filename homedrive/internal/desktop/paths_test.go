@@ -71,7 +71,7 @@ func TestEnvPaths_Defaults(t *testing.T) {
 		e.DefaultConfigPath():    "/x/c/homedrive/desktop.yaml",
 		e.DefaultTokenFile():     "/x/c/homedrive/rclone.conf",
 		e.DefaultNASConfigPath(): "/x/c/homedrive/config.yaml",
-		e.DefaultMountPoint():    "/home/u/GoogleDrive",
+		e.DefaultMountPoint():    "/home/u/HomeDrive",
 		e.RcloneDefaultConfig():  "/x/c/rclone/rclone.conf",
 	}
 	for got, w := range want {

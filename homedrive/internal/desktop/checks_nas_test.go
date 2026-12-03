@@ -23,7 +23,7 @@ func TestCheckNASOverlap_Cases(t *testing.T) {
 	}{
 		{"NoNASConfig", root, nil, nil},
 		{"EmptyLocalRoot", root, &NASInfo{}, nil},
-		{"Unrelated", filepath.Join(dir, "GoogleDrive"), &NASInfo{LocalRoot: root}, nil},
+		{"Unrelated", filepath.Join(dir, "HomeDrive"), &NASInfo{LocalRoot: root}, nil},
 		{"SiblingWithSamePrefix", root + "2", &NASInfo{LocalRoot: root}, nil},
 		{"Equal", root, &NASInfo{LocalRoot: root}, ErrOverlapsNAS},
 		{"InsideRoot", filepath.Join(root, "sub", "mp"), &NASInfo{LocalRoot: root}, ErrOverlapsNAS},
