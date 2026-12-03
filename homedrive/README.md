@@ -600,6 +600,36 @@ request to every route (`/status`, `/pause`, `/resume`, `/resync`,
 `homedrive ctl <cmd>` reads `http.auth_token` from the same `--config`
 file and sends it automatically.
 
+### `ctl desktop`: the desktop agent
+
+`homedrive ctl desktop` talks to the desktop agent (`homedrive mount`)
+instead of the NAS HTTP server. NAS-mode `ctl` commands are unchanged and
+still use `--config`.
+
+```bash
+homedrive ctl desktop mount                          # mount document (GET /v1/mount)
+homedrive ctl desktop status ~/HomeDrive/Docs        # pin, cache and transfer state (POST /v1/status)
+homedrive ctl desktop pin ~/HomeDrive/Photos         # keep for offline use (POST /v1/pin)
+homedrive ctl desktop unpin ~/HomeDrive/Photos       # (POST /v1/unpin)
+```
+
+- **Discovery.** The agent is found through `<runtime_dir>/desktop.json`,
+  which names the Unix socket. The runtime directory is `--runtime-dir`,
+  else `$HOMEDRIVE_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/home-drive` (the
+  same default as the agent). A missing file means no agent is running.
+- **Paths.** Give absolute paths under the mount point (or its
+  symlink-resolved form). They are converted lexically to mount-relative
+  paths; relative paths and paths outside the mount are refused before any
+  request is sent. The mount point itself is the root.
+- **Output.** `--format text` (default) or `--format json` (the agent's
+  response body, one line). `--timeout` applies; the default is 10s, and 30s
+  for `pin`, which sizes the folder on Drive.
+- **Refusals** exit non-zero. A `pin_limit` refusal prints the agent's
+  sentence (for example `Not pinned: "Photos" needs 180 GiB. Pinned items
+  would use 230 GiB, above the pin limit of 205 GiB ...`) followed by the
+  item size, pinned total after, pin limit and cache size. An unpin refused
+  by `pinned_by_ancestor` names the pinned folder to unpin instead.
+
 ### `ctl` HTTP timeout
 
 Every `homedrive ctl` subcommand bounds its HTTP call to the control

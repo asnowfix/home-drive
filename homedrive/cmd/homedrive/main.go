@@ -146,6 +146,7 @@ func newCtlCmd() *cobra.Command {
 	ctl.AddCommand(newCtlResyncCmd())
 	ctl.AddCommand(newCtlAllowDeletesCmd())
 	ctl.AddCommand(newCtlConflictCmd())
+	ctl.AddCommand(newCtlDesktopCmd())
 
 	return ctl
 }
