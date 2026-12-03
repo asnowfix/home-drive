@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/pins"
 )
 
 // controlStopTimeout bounds the wait for in-flight control requests when the
@@ -16,7 +17,8 @@ const controlStopTimeout = 2 * time.Second
 
 // controlHandle is the running control server of one desktop agent.
 type controlHandle struct {
-	srv *control.Server
+	srv  *control.Server
+	pins *pins.Service // nil when the mount has no VFS to pin in (fakes)
 }
 
 // startControl builds and starts the control server once the mount is up
@@ -42,16 +44,30 @@ func startControl(rt *control.Runtime, m Mount, deps Deps, spec Spec, resolved s
 	if err := installFeed(srv, m, deps); err != nil {
 		return nil, err
 	}
+	h := &controlHandle{srv: srv}
+	if h.pins, err = setupPins(srv, m, deps, spec); err != nil {
+		return nil, fmt.Errorf("desktop: %w", err)
+	}
 	if deps.ControlSetup != nil {
 		if err := deps.ControlSetup(srv, m); err != nil {
+			h.abort()
 			return nil, fmt.Errorf("desktop: control setup: %w", err)
 		}
 	}
 	if err := srv.Start(); err != nil {
+		h.abort()
 		return nil, fmt.Errorf("desktop: %w", err)
 	}
 	srv.SetState(control.StateMounted)
-	return &controlHandle{srv: srv}, nil
+	return h, nil
+}
+
+// abort releases a server that never started serving.
+func (c *controlHandle) abort() {
+	if c.pins != nil {
+		c.pins.Stop()
+	}
+	_ = c.srv.Shutdown(context.Background())
 }
 
 // errs yields the fatal control-server error; nil (blocks forever) on a nil
@@ -70,6 +86,10 @@ func (c *controlHandle) stop(log *slog.Logger) {
 		return
 	}
 	c.srv.SetState(control.StateStopping)
+	// The pinner stops first so no VFS handle is open when the unmount starts.
+	if c.pins != nil {
+		c.pins.Stop()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), controlStopTimeout)
 	defer cancel()
 	if err := c.srv.Shutdown(ctx); err != nil {
