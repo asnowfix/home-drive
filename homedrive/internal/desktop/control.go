@@ -47,6 +47,7 @@ func startControl(rt *control.Runtime, m Mount, deps Deps, spec Spec, resolved s
 	}
 	h := &controlHandle{srv: srv}
 	if h.pins, err = setupPins(srv, m, deps, spec, fd); err != nil {
+		h.abort()
 		return nil, fmt.Errorf("desktop: %w", err)
 	}
 	if err := installStatus(srv, m, h.pins, fd); err != nil {

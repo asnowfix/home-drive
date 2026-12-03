@@ -56,6 +56,24 @@ func (s *Snapshot) Lookup(path string) (QueueEntry, bool) {
 	return e, ok
 }
 
+// TransferOf answers the transfer and upload_retrying questions of #221 for
+// one mount-relative path. A nil snapshot answers "nothing" for every path:
+// callers that must tell unknown from empty check for nil first.
+func (s *Snapshot) TransferOf(path string) Transfer {
+	e, ok := s.Lookup(path)
+	switch {
+	case !ok:
+		return Transfer{}
+	case e.Uploading:
+		return Transfer{State: TransferUploading, Tries: e.Tries}
+	default:
+		return Transfer{State: TransferQueued, Tries: e.Tries, Retrying: e.Retrying()}
+	}
+}
+
+// NewSnapshot builds a snapshot from entries and the reported total.
+func NewSnapshot(entries []QueueEntry, total int) *Snapshot { return newSnapshot(entries, total) }
+
 // Len is the number of entries kept (at most MaxQueueEntries).
 func (s *Snapshot) Len() int {
 	if s == nil {

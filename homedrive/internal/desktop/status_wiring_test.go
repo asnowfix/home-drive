@@ -70,13 +70,23 @@ func TestRun_StatusWiring(t *testing.T) {
 	if err := json.Unmarshal(changes, &ch); err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, rec := range ch.Changes {
-		found = found || (rec.Kind == feed.KindSubtree && rec.Path == "Docs")
+	has := func(kind feed.Kind, path string) bool {
+		for _, rec := range ch.Changes {
+			if rec.Kind == kind && rec.Path == path {
+				return true
+			}
+		}
+		return false
 	}
-	if !found {
+	if !has(feed.KindSubtree, "Docs") {
 		t.Errorf("no subtree record for the pinned folder: %s", changes)
 	}
+	// The pinner queued the partial file: its queue entry is an item record.
+	waitFor(t, "the pinner's item record", func() bool {
+		_, b := unixGet(t, sock, fmt.Sprintf("/v1/changes?epoch=%s&since=0", doc.Epoch))
+		ch.Changes = nil
+		return json.Unmarshal(b, &ch) == nil && has(feed.KindItem, "Docs/a.txt")
+	})
 
 	_, mount := unixGet(t, sock, "/v1/mount")
 	var md control.MountDoc

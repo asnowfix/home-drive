@@ -61,12 +61,17 @@ type fakeTransfers struct {
 	touches   int
 	haveSnap  bool
 	transfers map[string]feed.Transfer
+	first     chan struct{} // returned by Touch: the ticker "just started"
 }
 
-func (f *fakeTransfers) Touch() {
+func (f *fakeTransfers) Touch() <-chan struct{} {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.touches++
-	f.mu.Unlock()
+	if f.first == nil {
+		return nil
+	}
+	return f.first
 }
 
 func (f *fakeTransfers) count() int {
@@ -76,13 +81,17 @@ func (f *fakeTransfers) count() int {
 }
 
 func (f *fakeTransfers) Queue() *feed.Snapshot {
-	if f.haveSnap {
-		return &feed.Snapshot{}
+	if !f.haveSnap {
+		return nil
 	}
-	return nil
+	var entries []feed.QueueEntry
+	for p, t := range f.transfers {
+		if t.State != feed.TransferNone {
+			entries = append(entries, feed.QueueEntry{Name: p, Tries: t.Tries, Uploading: t.State == feed.TransferUploading})
+		}
+	}
+	return feed.NewSnapshot(entries, len(entries))
 }
-
-func (f *fakeTransfers) TransferOf(path string) feed.Transfer { return f.transfers[path] }
 
 type fakeCache struct {
 	infos map[string]cacheprobe.State
@@ -380,6 +389,86 @@ func TestStatus_IdleSnapshot(t *testing.T) {
 	}
 	if code, _ := r.post(t, `{`); code != 400 || r.tr.count() != 2 {
 		t.Errorf("a rejected request must not touch the feed (touches %d)", r.tr.count())
+	}
+}
+
+// TestStatus_FirstTickWait: when the touch started the ticker, the handler
+// waits for the first step, at most IdleWait (an injected timer, no sleeping).
+func TestStatus_FirstTickWait(t *testing.T) {
+	t.Run("Step done", func(t *testing.T) {
+		first := make(chan struct{})
+		waited := make(chan time.Duration, 4)
+		r := newRig(t, func(o *Options) {
+			o.After = func(d time.Duration) <-chan time.Time {
+				waited <- d
+				return make(chan time.Time) // never fires
+			}
+		})
+		r.tr.haveSnap = false
+		r.tr.first = first
+		// The tick publishes the snapshot, then closes the signal; the
+		// request is released by the signal, not by the timer.
+		go func() {
+			r.tr.mu.Lock()
+			r.tr.transfers["a"] = feed.Transfer{State: feed.TransferQueued, Tries: 1}
+			r.tr.haveSnap = true
+			r.tr.mu.Unlock()
+			close(first)
+		}()
+		_, _, items := r.paths(t, "a")
+		if items[0]["transfer"] != "upload_queued" {
+			t.Errorf("item = %v, want the queued upload after the first step", items[0])
+		}
+		if len(waited) != 1 || <-waited != IdleWait {
+			t.Errorf("want one wait of %v", IdleWait)
+		}
+	})
+	t.Run("Timer fires first", func(t *testing.T) {
+		r := newRig(t, func(o *Options) {
+			o.After = func(time.Duration) <-chan time.Time {
+				c := make(chan time.Time, 1)
+				c <- time.Time{}
+				return c
+			}
+		})
+		r.tr.haveSnap = false
+		r.tr.first = make(chan struct{}) // never closed
+		code, _, items := r.paths(t, "a")
+		if code != 200 || items[0]["transfer"] != nil {
+			t.Errorf("after the bounded wait: %d %v", code, items[0])
+		}
+	})
+	t.Run("Ticker running", func(t *testing.T) {
+		r := newRig(t, func(o *Options) {
+			o.After = func(time.Duration) <-chan time.Time {
+				t.Error("a request must not wait while the ticker runs")
+				return nil
+			}
+		})
+		r.paths(t, "a")
+	})
+}
+
+func TestValidPath_Cases(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"Root", "", true},
+		{"Nested", "a/b/c.txt", true},
+		{"Dot prefix name", "..a/.b", true},
+		{"Invalid UTF-8", "a/\xff", false},
+		{"Dot element", "a/./b", false},
+		{"Max length", strings.Repeat("a", MaxPathBytes), true},
+		{"Over max length", strings.Repeat("a", MaxPathBytes+1), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validPath(tc.path); got != tc.want {
+				t.Errorf("validPath(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -21,8 +21,10 @@
 // Idle snapshot: the feed drops its upload snapshot when its ticker goes
 // idle, and a snapshot also stays empty while nothing is queued, so an empty
 // snapshot cannot tell "idle" from "nothing in flight". The handler touches
-// the feed on every request and reports transfer from the snapshot only when
-// one exists; otherwise transfer is null (unknown), without waiting. The
-// tick that the touch triggers publishes item records for whatever it finds
-// queued, so the client refetches those paths.
+// the feed on every request. When that touch started the ticker from idle, the
+// handler waits for the first step, for at most 250 ms, so a client with no
+// long-poll (homedrive ctl desktop) sees the queue. It reads the snapshot
+// once per batch and reports transfer from it only when one exists; with
+// none (the wait expired, or the queue is empty) transfer is null, and the
+// tick's item records tell a watching client to refetch.
 package status

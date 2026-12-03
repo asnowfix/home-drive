@@ -407,7 +407,7 @@ no TCP listener.**
 | Method, path | Request | 200 response | Other statuses | Limits |
 |---|---|---|---|---|
 | `GET /v1/mount` | none | mount document | 503 `starting` | none |
-| `POST /v1/status` | `{"paths":[...]}` | `{"epoch","seq","items":[...]}` in request order | 400 `bad_request`; 413 `batch_too_large` | 500 paths; body ≤ 1 MiB; 2 s deadline for cache reads |
+| `POST /v1/status` | `{"paths":[...]}` | `{"epoch","seq","items":[...]}` in request order | 400 `bad_request`; 413 `batch_too_large` (more than 500 paths) or `body_too_large` (body over 1 MiB) | 500 paths; body ≤ 1 MiB; 2 s deadline for cache reads |
 | `POST /v1/pin` | `{"paths":[...]}` | `{"pinned":[...],"pinned_bytes","pin_limit_bytes"}` | 409 `pin_limit`; 404 `not_found`; 503 `sizing_timeout` / `drive_unreachable` | 100 paths; all or nothing; 20 s deadline |
 | `POST /v1/unpin` | `{"paths":[...]}` | `{"unpinned":[...],"pinned_bytes"}` | 409 `pinned_by_ancestor` (+`ancestor`); 404 `not_pinned` | 100 paths; all or nothing |
 | `GET /v1/changes?epoch=E&since=N&wait=25` | none | `{"epoch","seq","resync":bool,"changes":[{"seq","path","kind"}]}` | 400 `bad_request`; 429 `too_many_waiters` | `wait` ≤ 25 s; 8 waiters; 512 records |

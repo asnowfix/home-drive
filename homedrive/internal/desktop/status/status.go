@@ -22,6 +22,9 @@ const (
 	MaxPathBytes = 4096
 	// CacheDeadline bounds the cache reads of one batch.
 	CacheDeadline = 2 * time.Second
+	// IdleWait bounds the wait for the first ticker step when this request
+	// started the ticker from idle.
+	IdleWait = 250 * time.Millisecond
 
 	// CodeBatchTooLarge answers a batch of more than MaxPaths paths.
 	CodeBatchTooLarge = "batch_too_large"
@@ -40,9 +43,8 @@ type PinSource interface {
 
 // TransferSource is the change feed's upload snapshot (feed.Feed).
 type TransferSource interface {
-	Touch()
+	Touch() <-chan struct{}
 	Queue() *feed.Snapshot
-	TransferOf(path string) feed.Transfer
 }
 
 // CacheSource reads the VFS cache metadata (cacheprobe.Probe).
@@ -62,6 +64,9 @@ type Options struct {
 	Now func() time.Time
 	// Deadline overrides CacheDeadline (tests).
 	Deadline time.Duration
+	// After returns a channel that fires after d; nil selects time.After.
+	// It bounds the wait for the first tick after idle (tests).
+	After func(d time.Duration) <-chan time.Time
 }
 
 // Handler serves POST /v1/status.
@@ -75,6 +80,9 @@ type Handler struct {
 func New(opt Options) *Handler {
 	if opt.Now == nil {
 		opt.Now = time.Now
+	}
+	if opt.After == nil {
+		opt.After = time.After
 	}
 	if opt.Deadline <= 0 {
 		opt.Deadline = CacheDeadline
@@ -151,9 +159,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		control.WriteError(w, http.StatusRequestEntityTooLarge, CodeBatchTooLarge, "at most 500 paths per request")
 		return
 	}
-	if h.opt.Transfers != nil {
-		h.opt.Transfers.Touch()
-	}
+	h.touch(r.Context())
 	// seq before any item: a change after this point carries a higher seq,
 	// so the client refetches it (the lost-update rule, 6.6.3).
 	var seq uint64
@@ -161,6 +167,24 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 		seq = h.opt.Seq.Seq()
 	}
 	control.WriteJSON(w, http.StatusOK, response{Epoch: h.epoch, Seq: seq, Items: h.items(r.Context(), req.Paths)})
+}
+
+// touch records activity. When that started the feed's ticker from idle, it
+// waits, for at most IdleWait, for the first step, so the snapshot exists
+// when the items are built. Requests while the ticker runs never wait.
+func (h *Handler) touch(ctx context.Context) {
+	if h.opt.Transfers == nil {
+		return
+	}
+	first := h.opt.Transfers.Touch()
+	if first == nil {
+		return
+	}
+	select {
+	case <-first:
+	case <-h.opt.After(IdleWait):
+	case <-ctx.Done():
+	}
 }
 
 // items answers the paths in request order. After the deadline, or when the
@@ -178,7 +202,7 @@ func (h *Handler) items(ctx context.Context, paths []string) []any {
 			out = append(out, errItem{Path: p, Error: ErrInvalidPath})
 			continue
 		}
-		it := h.memItem(p, snap != nil)
+		it := h.memItem(p, snap)
 		if h.opt.Cache != nil && ctx.Err() == nil && h.opt.Now().Sub(start) < h.opt.Deadline {
 			if s := h.opt.Cache.Lookup(p).State.String(); s != "" {
 				it.Cache = &s
@@ -189,15 +213,16 @@ func (h *Handler) items(ctx context.Context, paths []string) []any {
 	return out
 }
 
-// memItem fills pin, transfer and issue from memory. haveSnap is false while
-// the feed holds no snapshot: transfer is then unknown (null).
-func (h *Handler) memItem(p string, haveSnap bool) Item {
+// memItem fills pin, transfer and issue from memory. snap is the one
+// snapshot of the whole batch; nil means the feed holds none and transfer is
+// unknown (null).
+func (h *Handler) memItem(p string, snap *feed.Snapshot) Item {
 	it := Item{Path: p}
 	if h.opt.Pins != nil {
 		it.fillPin(h.opt.Pins.PinState(p))
 	}
-	if haveSnap {
-		it.fillUpload(h.opt.Transfers.TransferOf(p))
+	if snap != nil {
+		it.fillUpload(snap.TransferOf(p))
 	}
 	if it.Transfer == nil && h.opt.Pins != nil && h.opt.Pins.Queued(p) {
 		s := "download_queued"

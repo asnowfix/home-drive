@@ -58,9 +58,8 @@ type Deps struct {
 	// SetSeqSource).
 	ControlSetup func(srv *control.Server, m Mount) error
 	// PinsSetup, when set, receives the pin service (desktop mode with a
-	// real VFS only) before the pinner starts: the change feed (#220) sets
-	// pins.Service.SetOnChange there and the status endpoint (#221) keeps
-	// the service for PinState and Queued.
+	// real VFS only) before the pinner starts, after setupPins connected the
+	// change hook to the feed. A SetOnChange call here replaces that hook.
 	PinsSetup func(*pins.Service)
 }
 
