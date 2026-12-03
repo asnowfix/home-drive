@@ -41,6 +41,11 @@ func main() {
 			slog.Warn("planned restart", "error", err) // still exits non-zero for Restart=on-failure
 			os.Exit(1)
 		}
+		var ce *cliError
+		if errors.As(err, &ce) {
+			_, _ = fmt.Fprintln(os.Stderr, ce.Error())
+			os.Exit(1)
+		}
 		slog.Error("fatal error", "error", err)
 		os.Exit(1)
 	}
@@ -146,6 +151,7 @@ func newCtlCmd() *cobra.Command {
 	ctl.AddCommand(newCtlResyncCmd())
 	ctl.AddCommand(newCtlAllowDeletesCmd())
 	ctl.AddCommand(newCtlConflictCmd())
+	ctl.AddCommand(newCtlDesktopCmd())
 
 	return ctl
 }
