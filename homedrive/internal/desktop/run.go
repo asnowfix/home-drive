@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 	"github.com/asnowfix/home-drive/homedrive/internal/tokenlock"
 )
 
@@ -45,6 +46,10 @@ type Deps struct {
 	FilesystemID   func(path string) (string, error)
 	// Version is the build version reported by the control server.
 	Version string
+	// Feed is the change feed. Producers (the pin endpoints) hold it to Emit;
+	// when nil, the control server gets a private one. Run installs it on the
+	// control server before ControlSetup runs.
+	Feed *feed.Feed
 	// ControlSetup, when set, runs after the control server is built and
 	// before it listens: later children register their handlers and mount
 	// document contributors there (control.Server.Handle, AddContributor,

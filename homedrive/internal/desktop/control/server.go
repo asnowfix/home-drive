@@ -171,6 +171,10 @@ func (s *Server) Metrics() *httpx.Metrics { return s.metrics }
 // SetState sets the lifecycle state reported by GET /v1/mount.
 func (s *Server) SetState(st State) { s.state.Store(st) }
 
+// State is the lifecycle state last set with SetState; the change feed
+// (#220) compares it between ticks.
+func (s *Server) State() State { return s.state.Load().(State) }
+
 // SetStats sets (or replaces) the VFS statistics source.
 func (s *Server) SetStats(src StatsSource) {
 	// statsMu first: an in-flight cacheStats must not write a value from
