@@ -25,31 +25,32 @@ func newCtlDesktopCmd() *cobra.Command {
 		Short: "Query and pin files on the desktop agent (homedrive mount)",
 		Long: "Talk to the desktop agent over its Unix control socket, found through " +
 			"<runtime_dir>/desktop.json. The runtime directory is --runtime-dir, else " +
-			"$HOMEDRIVE_RUNTIME_DIR, else $XDG_RUNTIME_DIR/home-drive. Paths must be " +
+			"$HOMEDRIVE_RUNTIME_DIR, else $XDG_RUNTIME_DIR/home-drive (or " +
+			"<state dir>/run when XDG_RUNTIME_DIR is unset). Paths must be " +
 			"absolute and under the mount point.",
 	}
 	d.PersistentFlags().String("runtime-dir", "",
-		"desktop runtime directory holding desktop.json (default: $HOMEDRIVE_RUNTIME_DIR, else $XDG_RUNTIME_DIR/home-drive)")
+		"desktop runtime directory holding desktop.json (default: $HOMEDRIVE_RUNTIME_DIR, else $XDG_RUNTIME_DIR/home-drive, or <state dir>/run if unset)")
 	d.PersistentFlags().String("format", "text", "output format: text or json")
 
 	d.AddCommand(&cobra.Command{
 		Use:   "mount",
 		Short: "Show the mount document (GET /v1/mount)",
 		Args:  cobra.NoArgs,
-		RunE:  func(cmd *cobra.Command, _ []string) error { return ctlDesktopMount(cmd) },
+		RunE:  func(cmd *cobra.Command, _ []string) error { return asCLIError(ctlDesktopMount(cmd)) },
 	})
 	d.AddCommand(&cobra.Command{
 		Use:   "status PATH...",
 		Short: "Show pin, cache and transfer state of paths (POST /v1/status)",
 		Args:  cobra.MinimumNArgs(1),
-		RunE:  func(cmd *cobra.Command, args []string) error { return ctlDesktopStatus(cmd, args) },
+		RunE:  func(cmd *cobra.Command, args []string) error { return asCLIError(ctlDesktopStatus(cmd, args)) },
 	})
 	d.AddCommand(&cobra.Command{
 		Use:   "pin PATH...",
 		Short: "Keep files or folders cached for offline use (POST /v1/pin)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return ctlDesktopPin(cmd, args, "pin")
+			return asCLIError(ctlDesktopPin(cmd, args, "pin"))
 		},
 	})
 	d.AddCommand(&cobra.Command{
@@ -57,7 +58,7 @@ func newCtlDesktopCmd() *cobra.Command {
 		Short: "Stop keeping files or folders pinned (POST /v1/unpin)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return ctlDesktopPin(cmd, args, "unpin")
+			return asCLIError(ctlDesktopPin(cmd, args, "unpin"))
 		},
 	})
 	return d
@@ -146,6 +147,11 @@ func ctlDesktopPin(cmd *cobra.Command, args []string, verb string) error {
 	rel, err := toMountRelativeAll(args, c.disc.MountPoint, c.disc.MountPointResolved)
 	if err != nil {
 		return err
+	}
+	for i, p := range rel {
+		if p == "" {
+			return fmt.Errorf("ctl: cannot %s the mount root %q; %s a folder inside it", verb, args[i], verb)
+		}
 	}
 	var raw json.RawMessage
 	req := map[string][]string{"paths": rel}

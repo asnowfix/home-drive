@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -40,6 +41,8 @@ var codeHints = map[string]string{
 	"starting":          "the agent is still starting; try again in a moment",
 	"too_many_pins":     "too many pinned items",
 	"batch_too_large":   "too many paths in one request",
+	"conflict_retry":    "the pin set changed during the request; try again",
+	"body_too_large":    "request body is too large",
 }
 
 // renderAPIError turns a refusal into the text shown to the user. For
@@ -71,6 +74,29 @@ func renderAPIError(e *apiError) string {
 	return b.String()
 }
 
+// formatPinBytes renders n like the agent's refusal sentence: binary units,
+// one decimal below 100 units and none above ("180 GiB", "4.5 GiB"). It
+// mirrors pins.FormatBytes so one refusal does not mix styles; switch to
+// that function once this branch has the pins package.
+func formatPinBytes(n int64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
+	v := float64(n)
+	i := 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	prec := 1
+	if v >= 100 || i == 0 {
+		prec = 0
+	}
+	s := strconv.FormatFloat(v, 'f', prec, 64)
+	if prec > 0 {
+		s = strings.TrimSuffix(s, ".0")
+	}
+	return s + " " + units[i]
+}
+
 func orRoot(p string) string {
 	if p == "" {
 		return "/"
@@ -88,7 +114,7 @@ func writeLimitNumbers(b *strings.Builder, e *apiError) {
 	}
 	for _, r := range rows {
 		if n, ok := e.rawInt(r.key); ok {
-			fmt.Fprintf(b, "\n  %-13s %s (%d bytes)", r.label+":", humanBytes(n), n)
+			fmt.Fprintf(b, "\n  %-13s %s (%d bytes)", r.label+":", formatPinBytes(n), n)
 		}
 	}
 }
@@ -99,7 +125,7 @@ type mountDoc struct {
 	Version    string `json:"version"`
 	State      string `json:"state"`
 	MountPoint string `json:"mount_point"`
-	Seq        int64  `json:"seq"`
+	Seq        uint64 `json:"seq"`
 	Drive      struct {
 		Reachable *bool   `json:"reachable"`
 		LastError *string `json:"last_error"`
@@ -109,12 +135,12 @@ type mountDoc struct {
 		Total int64 `json:"total_bytes"`
 	} `json:"quota"`
 	Cache struct {
-		Used       int64 `json:"used_bytes"`
-		Cap        int64 `json:"cap_bytes"`
-		Files      int64 `json:"files"`
-		OutOfSpace bool  `json:"out_of_space"`
-		Pinned     int64 `json:"pinned_bytes"`
-		PinLimit   int64 `json:"pin_limit_bytes"`
+		Used       int64  `json:"used_bytes"`
+		Cap        int64  `json:"cap_bytes"`
+		Files      int64  `json:"files"`
+		OutOfSpace bool   `json:"out_of_space"`
+		Pinned     *int64 `json:"pinned_bytes"`
+		PinLimit   *int64 `json:"pin_limit_bytes"`
 	} `json:"cache"`
 	Uploads struct {
 		Queued     int `json:"queued"`
@@ -142,7 +168,11 @@ func writeMountText(w io.Writer, m mountDoc) error {
 	if m.Cache.OutOfSpace {
 		b.WriteString(" (out of space)")
 	}
-	fmt.Fprintf(&b, "\npinned:      %s of %s limit\n", humanBytes(m.Cache.Pinned), humanBytes(m.Cache.PinLimit))
+	if m.Cache.Pinned == nil || m.Cache.PinLimit == nil {
+		b.WriteString("\npinned:      n/a\n")
+	} else {
+		fmt.Fprintf(&b, "\npinned:      %s of %s limit\n", humanBytes(*m.Cache.Pinned), humanBytes(*m.Cache.PinLimit))
+	}
 	fmt.Fprintf(&b, "uploads:     %d queued, %d in progress, %d retrying\n",
 		m.Uploads.Queued, m.Uploads.InProgress, m.Uploads.Retrying)
 	_, err := io.WriteString(w, b.String())
@@ -190,7 +220,7 @@ func writeStatusItems(w io.Writer, labels []string, items []statusItem) error {
 			pin += " (from " + orRoot(valOr(it.PinRoot, "")) + ")"
 		}
 		fmt.Fprintf(&b, "  pinned:   %s\n  cache:    %s\n  transfer: %s\n",
-			pin, valOr(it.Cache, "unknown"), valOr(it.Transfer, "idle"))
+			pin, valOr(it.Cache, "unknown"), valOr(it.Transfer, "unknown"))
 		if is := it.Issue; is != nil {
 			fmt.Fprintf(&b, "  issue:    %s", is.Code)
 			if is.Tries != nil {

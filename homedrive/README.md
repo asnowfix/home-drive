@@ -616,11 +616,13 @@ homedrive ctl desktop unpin ~/HomeDrive/Photos       # (POST /v1/unpin)
 - **Discovery.** The agent is found through `<runtime_dir>/desktop.json`,
   which names the Unix socket. The runtime directory is `--runtime-dir`,
   else `$HOMEDRIVE_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/home-drive` (the
-  same default as the agent). A missing file means no agent is running.
+  same default as the agent: `<state dir>/run` when `XDG_RUNTIME_DIR` is
+  unset). A missing file means no agent is running.
 - **Paths.** Give absolute paths under the mount point (or its
   symlink-resolved form). They are converted lexically to mount-relative
   paths; relative paths and paths outside the mount are refused before any
-  request is sent. The mount point itself is the root.
+  request is sent. The mount point itself is the root: `status` accepts it,
+  `pin` and `unpin` refuse it (pin a folder inside it).
 - **Output.** `--format text` (default) or `--format json` (the agent's
   response body, one line). `--timeout` applies; the default is 10s, and 30s
   for `pin`, which sizes the folder on Drive.
@@ -628,7 +630,8 @@ homedrive ctl desktop unpin ~/HomeDrive/Photos       # (POST /v1/unpin)
   sentence (for example `Not pinned: "Photos" needs 180 GiB. Pinned items
   would use 230 GiB, above the pin limit of 205 GiB ...`) followed by the
   item size, pinned total after, pin limit and cache size. An unpin refused
-  by `pinned_by_ancestor` names the pinned folder to unpin instead.
+  by `pinned_by_ancestor` names the pinned folder to unpin instead. `ctl desktop` prints refusals and
+  other errors to stderr as plain text.
 
 ### `ctl` HTTP timeout
 

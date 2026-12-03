@@ -104,6 +104,22 @@ func newDesktopClient(cmd *cobra.Command, env desktop.Env, def time.Duration) (*
 	return &desktopClient{http: &http.Client{Transport: tr}, timeout: timeout, disc: disc}, nil
 }
 
+// cliError marks an error meant for the user as is: main prints it to stderr
+// as plain text instead of a JSON log line, so multi-line refusals stay
+// readable. Only `ctl desktop` returns it.
+type cliError struct{ err error }
+
+func (e *cliError) Error() string { return e.err.Error() }
+func (e *cliError) Unwrap() error { return e.err }
+
+// asCLIError wraps a non-nil err in a *cliError.
+func asCLIError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &cliError{err: err}
+}
+
 // apiError is the agent's error body (design 6.6.1 and the pin contract).
 // Raw keeps the whole body so the renderer can read the extra fields.
 type apiError struct {
