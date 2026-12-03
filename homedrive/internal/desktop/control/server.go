@@ -173,6 +173,10 @@ func (s *Server) SetState(st State) { s.state.Store(st) }
 
 // SetStats sets (or replaces) the VFS statistics source.
 func (s *Server) SetStats(src StatsSource) {
+	// statsMu first: an in-flight cacheStats must not write a value from
+	// the old source back after the swap.
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
 	s.mu.Lock()
 	s.stats, s.cached = src, cachedStats{}
 	s.mu.Unlock()
