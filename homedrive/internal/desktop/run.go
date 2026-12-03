@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
 	"github.com/asnowfix/home-drive/homedrive/internal/tokenlock"
 )
 
@@ -42,6 +43,13 @@ type Deps struct {
 	FilesystemSize func(path string) (int64, error)
 	IsMount        func(path string) (bool, error)
 	FilesystemID   func(path string) (string, error)
+	// Version is the build version reported by the control server.
+	Version string
+	// ControlSetup, when set, runs after the control server is built and
+	// before it listens: later children register their handlers and mount
+	// document contributors there (control.Server.Handle, AddContributor,
+	// SetSeqSource).
+	ControlSetup func(srv *control.Server, m Mount) error
 }
 
 func (d *Deps) defaults() {
@@ -64,7 +72,7 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 	deps.defaults()
 	log := deps.Log
 
-	release, err := startupChecks(cfg, &deps)
+	release, rt, err := startupChecks(cfg, &deps)
 	if err != nil {
 		log.Error("start-up check failed, refusing to start", "op", "startup", "error", err)
 		return err
@@ -86,6 +94,8 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 		CachePoll:    cfg.Cache.PollInterval.Duration,
 		PollInterval: cfg.PollInterval.Duration,
 	}
+	// Computed before mounting, on the parent only, so it never touches FUSE.
+	resolved := resolveMountPoint(cfg.MountPoint)
 	m, err := deps.Mounter.Mount(ctx, spec)
 	if err != nil {
 		return fmt.Errorf("desktop: mount %q on %q: %w", spec.Remote, spec.MountPoint, err)
@@ -95,15 +105,25 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 	if err := deps.Notifier.Ready(); err != nil {
 		log.Warn("sd_notify READY failed", "error", err)
 	}
-	return serve(ctx, m, deps, cfg.Shutdown.FlushTimeout.Duration)
+	flush := cfg.Shutdown.FlushTimeout.Duration
+	ctl, err := startControl(rt, m, deps, spec, resolved)
+	if err != nil {
+		log.Error("control server failed to start, unmounting", "op", "control", "error", err)
+		if _, serr := Shutdown(m, deps.Notifier, flush, log); serr != nil {
+			err = errors.Join(err, serr)
+		}
+		return err
+	}
+	return serve(ctx, m, deps, flush, ctl)
 }
 
 // serve blocks until shutdown is requested or the mount ends on its own.
-func serve(ctx context.Context, m Mount, deps Deps, flushTimeout time.Duration) error {
+func serve(ctx context.Context, m Mount, deps Deps, flushTimeout time.Duration, ctl *controlHandle) error {
 	log := deps.Log
 	select {
 	case <-ctx.Done():
 		log.Info("shutdown requested, flushing then unmounting", "op", "shutdown")
+		ctl.stop(log)
 		res, err := Shutdown(m, deps.Notifier, flushTimeout, log)
 		if err != nil {
 			return err
@@ -112,6 +132,7 @@ func serve(ctx context.Context, m Mount, deps Deps, flushTimeout time.Duration) 
 		return nil
 	case err := <-m.Done():
 		// Unmounted from outside (fusermount3 -u) or the server died.
+		ctl.stop(log)
 		_ = deps.Notifier.Stopping()
 		// Same promise as the SIGTERM path: queued uploads are flushed
 		// (bounded) before the cache is shut down, not dropped.
@@ -132,24 +153,24 @@ var ErrMountEnded = errors.New("desktop: mount ended without a shutdown request"
 
 // startupChecks runs every check of design sections 8.8 and 10 and returns a
 // release function for the token-file lock, held for the process lifetime.
-func startupChecks(cfg *Config, deps *Deps) (func(), error) {
+func startupChecks(cfg *Config, deps *Deps) (func(), *control.Runtime, error) {
 	log := deps.Log
 	nas, err := LoadNASInfo(cfg.NASConfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := CheckNASOverlap(cfg.MountPoint, nas); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := CheckPathsOutsideMount(cfg, nas); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := CheckTokenNotNAS(cfg.TokenFile, nas, deps.Env.RcloneDefaultConfig()); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	lock, err := tokenlock.Acquire(cfg.TokenFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ok := false
 	defer func() {
@@ -158,18 +179,25 @@ func startupChecks(cfg *Config, deps *Deps) (func(), error) {
 		}
 	}()
 	if err := CheckMountPoint(cfg.MountPoint, deps.IsMount); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := CheckCacheDir(cfg.Cache.Dir, deps.FilesystemID, nil); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, d := range []string{cfg.StateDir, cfg.RuntimeDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, fmt.Errorf("desktop: create %q: %w", d, err)
+			return nil, nil, fmt.Errorf("desktop: create %q: %w", d, err)
 		}
+	}
+	// New check, last so every earlier one keeps its place: the runtime dir
+	// must be private and the discovery lock free (a second instance on the
+	// same runtime dir fails here, before anything is mounted).
+	rt, err := control.Prepare(cfg.RuntimeDir)
+	if err != nil {
+		return nil, nil, err
 	}
 	log.Info("start-up checks passed", "op", "startup", "nas_config_found", nas != nil,
 		"token_file", cfg.TokenFile, "path", cfg.MountPoint)
 	ok = true
-	return func() { _ = lock.Release() }, nil
+	return func() { rt.Close(); _ = lock.Release() }, rt, nil
 }
