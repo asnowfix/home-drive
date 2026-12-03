@@ -57,7 +57,8 @@ func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	ctx, finish := s.sizingContext(ctx)
+	parent := ctx
+	ctx, finish := s.sizingContext(parent)
 	defer finish()
 
 	s.mu.RLock()
@@ -73,7 +74,7 @@ func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 		if lookup(work, p).Kind != NotPinned {
 			continue
 		}
-		if err := s.addRoot(ctx, work, p, finish); err != nil {
+		if err := s.addRoot(ctx, parent, work, p, finish); err != nil {
 			return Result{}, err
 		}
 		added = append(added, p)
@@ -92,10 +93,10 @@ func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 }
 
 // addRoot sizes p and adds it to work, absorbing the roots below it.
-func (s *Service) addRoot(ctx context.Context, work map[string]int64, p string, finish func() bool) error {
+func (s *Service) addRoot(ctx, parent context.Context, work map[string]int64, p string, finish func() bool) error {
 	size, err := s.measure(ctx, p)
 	if err != nil {
-		return s.mapSizingErr(ctx, p, err, finish)
+		return s.mapSizingErr(parent, p, err, finish)
 	}
 	var absorbed []string
 	total := sumBytes(work)
@@ -196,14 +197,15 @@ func (s *Service) measure(ctx context.Context, p string) (int64, error) {
 }
 
 // mapSizingErr turns an FS error into the error of the pin contract.
-func (s *Service) mapSizingErr(ctx context.Context, p string, err error, finish func() bool) error {
-	switch {
-	case errors.Is(err, ErrNotExist):
+func (s *Service) mapSizingErr(parent context.Context, p string, err error, finish func() bool) error {
+	if errors.Is(err, ErrNotExist) {
 		return &PathError{Path: p, Err: ErrNotExist}
-	case finish():
+	}
+	switch fired := finish(); {
+	case fired:
 		return fmt.Errorf("%w: %q", ErrSizingTimeout, p)
-	case ctx.Err() != nil:
-		return fmt.Errorf("%w: %w", ErrStopped, ctx.Err())
+	case parent.Err() != nil:
+		return fmt.Errorf("%w: %w", ErrStopped, parent.Err())
 	}
 	return fmt.Errorf("%w: %v", ErrDriveUnreachable, err)
 }
