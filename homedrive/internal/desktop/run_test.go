@@ -15,7 +15,13 @@ import (
 // runFixture builds a Config rooted in a temp dir (nothing outside it).
 func runFixture(t *testing.T) (*Config, Env) {
 	t.Helper()
-	root := t.TempDir()
+	// Short root: the control socket path must stay under 107 bytes, and
+	// macOS t.TempDir() paths are long.
+	root, err := os.MkdirTemp("", "hd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	env := Env{Getenv: func(string) string { return "" }, Home: root}
 	cfg := &Config{
 		MountPoint: filepath.Join(root, "mnt"),

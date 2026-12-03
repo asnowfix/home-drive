@@ -23,6 +23,9 @@ const (
 	maxBodyBytes = 1 << 20
 	// readHeaderTimeout matches internal/http.
 	readHeaderTimeout = 10 * time.Second
+	// idleTimeout closes idle keep-alive connections; it is above the 25 s
+	// long-poll wait of the change feed (#220).
+	idleTimeout = 60 * time.Second
 	// defaultStatsTTL bounds how often VFS.Stats() (which walks the
 	// directory cache) runs when several clients poll.
 	defaultStatsTTL = 2 * time.Second
@@ -71,6 +74,17 @@ type Server struct {
 	stats    StatsSource
 	cached   cachedStats
 
+	// statsMu serialises VFS.Stats() (a directory-tree walk) without
+	// blocking the endpoints that do not need it.
+	statsMu sync.Mutex
+
+	// ctx is cancelled when shutdown starts; it is the base context of every
+	// request. Long-running handlers (the change-feed long-poll) must watch
+	// it so a stop is not delayed.
+	ctx    context.Context
+	cancel context.CancelFunc
+	errc   chan error // receives a fatal Serve error (buffered, at most one)
+
 	listenMu sync.Mutex
 	ln       net.Listener
 	done     chan struct{}
@@ -110,13 +124,24 @@ func NewServer(opt Options) (*Server, error) {
 	s := &Server{
 		opt: opt, epoch: hex.EncodeToString(b[:]), log: opt.Log, metrics: opt.Metrics,
 		routes: make(map[string]map[string]http.Handler), stats: opt.Stats,
-		done: make(chan struct{}),
+		done: make(chan struct{}), errc: make(chan error, 1),
 	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.state.Store(StateStarting)
-	s.srv = &http.Server{Handler: http.HandlerFunc(s.dispatch), ReadHeaderTimeout: readHeaderTimeout}
-	s.Handle(http.MethodGet, "/v1/mount", http.HandlerFunc(s.handleMount))
-	s.Handle(http.MethodGet, "/healthz", http.HandlerFunc(s.handleHealthz))
-	s.Handle(http.MethodGet, "/metrics", http.HandlerFunc(s.handleMetrics))
+	s.srv = &http.Server{
+		Handler:           http.HandlerFunc(s.dispatch),
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+	}
+	err := errors.Join(
+		s.Handle(http.MethodGet, "/v1/mount", http.HandlerFunc(s.handleMount)),
+		s.Handle(http.MethodGet, "/healthz", http.HandlerFunc(s.handleHealthz)),
+		s.Handle(http.MethodGet, "/metrics", http.HandlerFunc(s.handleMetrics)),
+	)
+	if err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -215,6 +240,7 @@ func (s *Server) Start() error {
 		defer close(s.done)
 		if err := s.srv.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Error("control server stopped", "op", "control", "error", err)
+			s.errc <- fmt.Errorf("control: serve: %w", err)
 		}
 	}()
 	s.log.Info("control server listening", "op", "control", "socket", sock)
@@ -240,9 +266,19 @@ func removeStaleSocket(path string) error {
 	return nil
 }
 
-// Shutdown stops accepting, waits for in-flight requests until ctx expires,
-// and removes the socket. desktop.json stays.
+// Err receives the error if the accept loop dies for any reason other than
+// Shutdown. The agent treats it as fatal.
+func (s *Server) Err() <-chan error { return s.errc }
+
+// Done returns a channel closed when shutdown starts; the same signal is the
+// context of every request. Long-running handlers must watch it.
+func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
+
+// Shutdown cancels the request contexts, stops accepting, waits for
+// in-flight requests until ctx expires, and removes the socket.
+// desktop.json stays.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.cancel()
 	err := s.srv.Shutdown(ctx)
 	s.listenMu.Lock()
 	started := s.ln != nil

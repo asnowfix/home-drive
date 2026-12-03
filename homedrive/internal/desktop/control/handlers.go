@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -17,7 +18,31 @@ const (
 	CodeStarting         = "starting"
 	CodeBodyTooLarge     = "body_too_large"
 	CodeInternal         = "internal"
+	CodeBadRequest       = "bad_request"
 )
+
+// DecodeJSON decodes the request body into v. On failure it has already
+// answered and returns false: 413 body_too_large when the 1 MiB limit was
+// hit, 400 bad_request for anything else (empty body, bad JSON, trailing
+// data). Endpoints with their own batch limits answer batch_too_large
+// themselves.
+func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(v)
+	if err == nil && dec.More() {
+		err = errors.New("unexpected data after the JSON value")
+	}
+	if err == nil {
+		return true
+	}
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		WriteError(w, http.StatusRequestEntityTooLarge, CodeBodyTooLarge, "request body is too large")
+		return false
+	}
+	WriteError(w, http.StatusBadRequest, CodeBadRequest, "invalid JSON body: "+err.Error())
+	return false
+}
 
 // WriteJSON writes v as the JSON response body.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
@@ -104,18 +129,23 @@ func (s *Server) mountDoc() (MountDoc, bool) {
 
 // cacheStats returns the VFS statistics, cached for StatsTTL.
 func (s *Server) cacheStats() (CacheStats, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stats == nil {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	s.mu.RLock()
+	src, cached := s.stats, s.cached
+	s.mu.RUnlock()
+	if src == nil {
 		return CacheStats{}, false
 	}
 	now := s.opt.Now()
-	if s.opt.StatsTTL > 0 && s.cached.ok && now.Sub(s.cached.at) < s.opt.StatsTTL {
-		return s.cached.stats, true
+	if s.opt.StatsTTL > 0 && cached.ok && now.Sub(cached.at) < s.opt.StatsTTL {
+		return cached.stats, true
 	}
-	st, ok := s.stats.CacheStats()
+	st, ok := src.CacheStats()
 	if ok {
+		s.mu.Lock()
 		s.cached = cachedStats{at: now, stats: st, ok: true}
+		s.mu.Unlock()
 	}
 	return st, ok
 }

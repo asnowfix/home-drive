@@ -13,10 +13,12 @@ import (
 
 func privateDir(t *testing.T) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "r")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	// Short path: a socket path over 107 bytes fails on macOS t.TempDir().
+	dir, err := os.MkdirTemp("", "hd")
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
 

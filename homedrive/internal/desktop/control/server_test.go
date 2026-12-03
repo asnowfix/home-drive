@@ -436,3 +436,117 @@ func TestPeerUID_SameProcess(t *testing.T) {
 		t.Errorf("same-UID check failed: %v", err)
 	}
 }
+
+func TestDecodeJSON(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantOK   bool
+		wantCode int
+		wantErr  string
+	}{
+		{"Valid", `{"paths":["a"]}`, true, 200, ""},
+		{"Empty", ``, false, 400, CodeBadRequest},
+		{"Malformed", `{"paths":`, false, 400, CodeBadRequest},
+		{"TrailingData", `{"paths":[]} {}`, false, 400, CodeBadRequest},
+		{"TooLarge", `{"paths":["` + strings.Repeat("a", maxBodyBytes) + `"]}`, false, 413, CodeBodyTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got struct{ Paths []string }
+			ok := true
+			srv, c, _ := startServer(t, nil)
+			if err := srv.Handle(http.MethodPost, "/v1/dec", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if ok = DecodeJSON(w, r, &got); ok {
+					WriteJSON(w, 200, got)
+				}
+			})); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Post("http://agent/v1/dec", "application/json", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			b, _ := io.ReadAll(resp.Body)
+			if ok != tc.wantOK || resp.StatusCode != tc.wantCode {
+				t.Fatalf("ok=%v code=%d body=%s", ok, resp.StatusCode, b)
+			}
+			if tc.wantErr != "" && !strings.Contains(string(b), `"code":"`+tc.wantErr+`"`) {
+				t.Errorf("body = %s", b)
+			}
+		})
+	}
+}
+
+func TestShutdown_CancelsRequestContexts(t *testing.T) {
+	srv, c, _ := startServer(t, nil)
+	entered := make(chan struct{})
+	if err := srv.Handle(http.MethodGet, "/v1/hang", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		WriteError(w, 503, CodeStarting, "stopping")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = c.Get("http://agent/v1/hang") }()
+	<-entered
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Errorf("Shutdown took %v with a hanging handler", time.Since(start))
+	}
+	select {
+	case <-srv.Done():
+	default:
+		t.Error("Done must be closed after Shutdown")
+	}
+}
+
+func TestStats_SlowWalkDoesNotBlockRegistration(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	src := statsFunc(func() (CacheStats, bool) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return CacheStats{}, true
+	})
+	srv, c, _ := startServer(t, func(o *Options) { o.Stats = src })
+	go func() { _, _ = c.Get("http://agent/v1/mount") }()
+	<-entered
+	done := make(chan error, 1)
+	go func() { done <- srv.Handle(http.MethodGet, "/v1/other", http.NotFoundHandler()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("route registration blocked behind VFS.Stats")
+	}
+	close(release)
+}
+
+func TestServe_FatalErrorSurfaces(t *testing.T) {
+	srv, _, _ := startServer(t, nil)
+	// Closing the listener out from under Serve makes Accept fail with an
+	// error other than ErrServerClosed.
+	srv.listenMu.Lock()
+	_ = srv.ln.Close()
+	srv.listenMu.Unlock()
+	select {
+	case err := <-srv.Err():
+		if err == nil {
+			t.Fatal("nil error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fatal Serve error was not surfaced")
+	}
+}

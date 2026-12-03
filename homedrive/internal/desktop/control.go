@@ -51,6 +51,15 @@ func startControl(rt *control.Runtime, m Mount, deps Deps, spec Spec, resolved s
 	return &controlHandle{srv: srv}, nil
 }
 
+// errs yields the fatal control-server error; nil (blocks forever) on a nil
+// handle.
+func (c *controlHandle) errs() <-chan error {
+	if c == nil {
+		return nil
+	}
+	return c.srv.Err()
+}
+
 // stop marks the document "stopping" and closes the socket. It runs before
 // the unmount. Safe on nil.
 func (c *controlHandle) stop(log *slog.Logger) {

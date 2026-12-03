@@ -102,9 +102,6 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 	}
 	log.Info("mounted", "op", "mount", "remote", spec.Remote, "path", spec.MountPoint,
 		"cache_dir", spec.CacheDir, "cache_max_bytes", spec.CacheMaxSize)
-	if err := deps.Notifier.Ready(); err != nil {
-		log.Warn("sd_notify READY failed", "error", err)
-	}
 	flush := cfg.Shutdown.FlushTimeout.Duration
 	ctl, err := startControl(rt, m, deps, spec, resolved)
 	if err != nil {
@@ -113,6 +110,11 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 			err = errors.Join(err, serr)
 		}
 		return err
+	}
+	// READY only once the control channel is up: the extension finds the
+	// agent through it.
+	if err := deps.Notifier.Ready(); err != nil {
+		log.Warn("sd_notify READY failed", "error", err)
 	}
 	return serve(ctx, m, deps, flush, ctl)
 }
@@ -130,6 +132,15 @@ func serve(ctx context.Context, m Mount, deps Deps, flushTimeout time.Duration, 
 		}
 		log.Info("unmounted", "op", "shutdown", "lazy", res.Lazy, "flush_timed_out", res.FlushTimedOut)
 		return nil
+	case err := <-ctl.errs():
+		// The control channel died: exit non-zero so Restart=on-failure
+		// brings the agent back with a working channel.
+		log.Error("control server failed, shutting down", "op", "control", "error", err)
+		ctl.stop(log)
+		if _, serr := Shutdown(m, deps.Notifier, flushTimeout, log); serr != nil {
+			err = errors.Join(err, serr)
+		}
+		return err
 	case err := <-m.Done():
 		// Unmounted from outside (fusermount3 -u) or the server died.
 		ctl.stop(log)

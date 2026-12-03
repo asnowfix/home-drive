@@ -58,6 +58,9 @@ func prepare(dir string, uid int) (*Runtime, error) {
 		return nil, fmt.Errorf("%w: %d bytes: %q", ErrSocketPathLen, len(p), p)
 	}
 	lock, err := tokenlock.Acquire(filepath.Join(dir, DiscoveryName))
+	if errors.Is(err, tokenlock.ErrHeld) {
+		return nil, fmt.Errorf("control: another desktop agent is already using runtime dir %q: %w", dir, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("control: discovery lock: %w", err)
 	}
