@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
@@ -62,6 +63,11 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	return &rcloneMount{mp: mp}, nil
 }
 
+var (
+	globalOptionsOnce sync.Once
+	globalOptionsErr  error
+)
+
 // prepareRclone points rclone at homedrive's own token file and cache dir.
 // rclone's vfs writes only below config.GetCacheDir(): vfs/<remote>/ for data
 // and vfsMeta/<remote>/ for metadata (vfs/vfscache/cache.go).
@@ -70,8 +76,11 @@ func prepareRclone(spec Spec) error {
 	// It also reads RCLONE_* environment variables, which can only affect
 	// options desktop.yaml does not expose; every option it does expose is
 	// overwritten from the Spec afterwards.
-	if err := rclonefs.GlobalOptionsInit(); err != nil {
-		return fmt.Errorf("desktop: initialise rclone options: %w", err)
+	// Once per process: a second call rewrites the global option structs
+	// while a previous VFS (a test's, in practice) may still read them.
+	globalOptionsOnce.Do(func() { globalOptionsErr = rclonefs.GlobalOptionsInit() })
+	if globalOptionsErr != nil {
+		return fmt.Errorf("desktop: initialise rclone options: %w", globalOptionsErr)
 	}
 	configfile.Install()
 	if err := config.SetConfigPath(spec.TokenFile); err != nil {

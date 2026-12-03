@@ -58,6 +58,7 @@ type Feed struct {
 	lastTouch   time.Time
 	touched     bool
 	tickRunning bool
+	firstStep   chan struct{} // closed after the first step of a chain
 	tk          tickState
 	snap        atomic.Pointer[Snapshot]
 

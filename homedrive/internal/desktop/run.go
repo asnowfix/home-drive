@@ -10,6 +10,7 @@ import (
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/pins"
 	"github.com/asnowfix/home-drive/homedrive/internal/tokenlock"
 )
 
@@ -20,6 +21,7 @@ type Spec struct {
 	MountPoint   string
 	TokenFile    string
 	CacheDir     string
+	StateDir     string
 	CacheMaxSize int64
 	CacheMaxAge  time.Duration
 	MinFreeSpace int64
@@ -55,6 +57,10 @@ type Deps struct {
 	// document contributors there (control.Server.Handle, AddContributor,
 	// SetSeqSource).
 	ControlSetup func(srv *control.Server, m Mount) error
+	// PinsSetup, when set, receives the pin service (desktop mode with a
+	// real VFS only) before the pinner starts, after setupPins connected the
+	// change hook to the feed. A SetOnChange call here replaces that hook.
+	PinsSetup func(*pins.Service)
 }
 
 func (d *Deps) defaults() {
@@ -93,6 +99,7 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 		MountPoint:   cfg.MountPoint,
 		TokenFile:    cfg.TokenFile,
 		CacheDir:     cfg.Cache.Dir,
+		StateDir:     cfg.StateDir,
 		CacheMaxSize: cfg.Cache.EffectiveMaxSize(size),
 		CacheMaxAge:  cfg.Cache.EffectiveMaxAge(),
 		MinFreeSpace: int64(cfg.Cache.MinFreeSpace),
