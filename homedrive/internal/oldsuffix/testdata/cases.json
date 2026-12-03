@@ -1,0 +1,142 @@
+[
+ {
+  "name": "no suffix",
+  "path": "f.md",
+  "is_old": false,
+  "base": "f.md",
+  "depth": 0
+ },
+ {
+  "name": "simple",
+  "path": "f.md.old.1",
+  "is_old": true,
+  "base": "f.md",
+  "depth": 1
+ },
+ {
+  "name": "two digits",
+  "path": "f.md.old.12",
+  "is_old": true,
+  "base": "f.md",
+  "depth": 1
+ },
+ {
+  "name": "nested same",
+  "path": "f.md.old.1.old.1.old.1",
+  "is_old": true,
+  "base": "f.md",
+  "depth": 3
+ },
+ {
+  "name": "mixed depth two",
+  "path": "f.md.old.1.old.2",
+  "is_old": true,
+  "base": "f.md",
+  "depth": 2
+ },
+ {
+  "name": "trailing dot no digits",
+  "path": "f.md.old.",
+  "is_old": false,
+  "base": "f.md.old.",
+  "depth": 0
+ },
+ {
+  "name": "zero",
+  "path": "f.md.old.0",
+  "is_old": false,
+  "base": "f.md.old.0",
+  "depth": 0
+ },
+ {
+  "name": "leading zero",
+  "path": "f.md.old.007",
+  "is_old": false,
+  "base": "f.md.old.007",
+  "depth": 0
+ },
+ {
+  "name": "negative",
+  "path": "f.md.old.-1",
+  "is_old": false,
+  "base": "f.md.old.-1",
+  "depth": 0
+ },
+ {
+  "name": "plus sign",
+  "path": "f.md.old.+1",
+  "is_old": false,
+  "base": "f.md.old.+1",
+  "depth": 0
+ },
+ {
+  "name": "trailing letter",
+  "path": "f.md.old.1a",
+  "is_old": false,
+  "base": "f.md.old.1a",
+  "depth": 0
+ },
+ {
+  "name": "no base",
+  "path": "/.old.1",
+  "is_old": true,
+  "base": "/",
+  "depth": 1
+ },
+ {
+  "name": "bare suffix no base",
+  "path": ".old.1",
+  "is_old": false,
+  "base": ".old.1",
+  "depth": 0
+ },
+ {
+  "name": "stops at malformed",
+  "path": "f.md.old.1.old.x",
+  "is_old": false,
+  "base": "f.md.old.1.old.x",
+  "depth": 0
+ },
+ {
+  "name": "malformed inner stops strip",
+  "path": "f.md.old.x.old.1",
+  "is_old": true,
+  "base": "f.md.old.x",
+  "depth": 1
+ },
+ {
+  "name": "no extension",
+  "path": "budget.old.2",
+  "is_old": true,
+  "base": "budget",
+  "depth": 1
+ },
+ {
+  "name": "directory part",
+  "path": "a/b/f.md.old.3",
+  "is_old": true,
+  "base": "a/b/f.md",
+  "depth": 1
+ },
+ {
+  "name": "unicode base",
+  "path": "café.txt.old.4",
+  "is_old": true,
+  "base": "café.txt",
+  "depth": 1
+ },
+ {
+  "name": "old in the middle",
+  "path": "f.old.1.md",
+  "is_old": false,
+  "base": "f.old.1.md",
+  "depth": 0
+ },
+ {
+  "name": "depth capped at 64",
+  "path": "x.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1.old.1",
+  "is_old": true,
+  "base": "x.old.1.old.1.old.1.old.1.old.1.old.1",
+  "depth": 64
+ }
+]
