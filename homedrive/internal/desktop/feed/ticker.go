@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
@@ -158,15 +159,36 @@ func (f *Feed) step() {
 func (f *Feed) snapshotQueue(now time.Time) {
 	entries, total, err := f.src.Queue.Queue(context.Background(), MaxQueueEntries)
 	if err != nil {
-		f.log.Warn("upload queue snapshot failed", "op", "feed", "error", err)
+		f.queueFailed(err)
 		return
 	}
+	f.queueFailing.Store(false)
+	f.queueBroken.Store(false)
 	next := newSnapshot(entries, total)
-	diffSnapshots(f.snap.Load(), next, func(p string) { f.Emit(p, KindItem) })
+	if old := f.snap.Load(); old == nil && next.Len() > collapseThreshold {
+		// First snapshot after idle: one record per queued path could
+		// overflow the ring and force every client to resync.
+		f.Emit("", KindSubtree)
+	} else {
+		diffSnapshots(old, next, func(p string) { f.Emit(p, KindItem) })
+	}
 	f.snap.Store(next)
 	if total > MaxQueueEntries {
 		f.tk.nextSnap = now.Add(bigQueueInterval)
 	} else {
 		f.tk.nextSnap = time.Time{}
+	}
+}
+
+// queueFailed drops the snapshot (transfer unknown, never stale), logs once
+// per streak of failures, and marks the queue source broken when rclone's
+// entry shape changed, which removes the upload feature tokens.
+func (f *Feed) queueFailed(err error) {
+	f.snap.Store(nil)
+	if errors.Is(err, ErrQueueShape) {
+		f.queueBroken.Store(true)
+	}
+	if !f.queueFailing.Swap(true) {
+		f.log.Warn("upload queue snapshot failed", "op", "feed", "error", err)
 	}
 }

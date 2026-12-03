@@ -60,6 +60,9 @@ type Feed struct {
 	tickRunning bool
 	tk          tickState
 	snap        atomic.Pointer[Snapshot]
+
+	queueFailing atomic.Bool // inside a streak of snapshot failures
+	queueBroken  atomic.Bool // the last failure was ErrQueueShape
 }
 
 // New returns an idle feed: no goroutine, no timer, a few hundred bytes.

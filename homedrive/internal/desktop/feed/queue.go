@@ -1,6 +1,14 @@
 package feed
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrQueueShape is returned by a QueueSource when the VFS queue entries no
+// longer have the expected fields. The feed then stops advertising the upload
+// features until a snapshot succeeds.
+var ErrQueueShape = errors.New("feed: unexpected upload queue entry shape")
 
 // MaxQueueEntries bounds the upload-queue snapshot (design 6.7). Beyond it,
 // paths missing from the snapshot have no transfer state; the counts of

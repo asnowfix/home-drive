@@ -2,11 +2,13 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 	"github.com/rclone/rclone/cmd/mountlib"
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/vfs"
@@ -72,6 +74,9 @@ func TestRcloneMount_QueueInProcess(t *testing.T) {
 	}
 }
 
+// inner has the Name field promoted through a nil pointer in the case above.
+type inner struct{ Name string }
+
 func TestQueueEntries_Shapes(t *testing.T) {
 	type good struct {
 		Name      string
@@ -93,6 +98,12 @@ func TestQueueEntries_Shapes(t *testing.T) {
 		{"NotASlice", "x", 5, 0, 0, true},
 		{"NotStructs", []int{1}, 5, 0, 0, true},
 		{"MissingField", []struct{ Name string }{{"a"}}, 5, 0, 0, true},
+		{"NilEmbeddedPointer", []struct {
+			*inner
+			Tries     int
+			Uploading bool
+			Size      int64
+		}{{}}, 5, 0, 0, true},
 		{"WrongType", []struct {
 			Name      string
 			Size      string
@@ -103,6 +114,9 @@ func TestQueueEntries_Shapes(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, total, err := queueEntries(tc.in, tc.limit)
+			if tc.wantErr && !errors.Is(err, feed.ErrQueueShape) {
+				t.Errorf("err = %v, want feed.ErrQueueShape", err)
+			}
 			if (err != nil) != tc.wantErr || len(got) != tc.wantN || total != tc.wantTotal {
 				t.Errorf("got %v %d %v", got, total, err)
 			}

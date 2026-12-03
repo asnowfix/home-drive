@@ -46,7 +46,7 @@ func (f *Feed) Install(srv *control.Server, src Sources) error {
 func (f *Feed) Features() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.src.Queue == nil {
+	if f.src.Queue == nil || f.queueBroken.Load() {
 		return nil
 	}
 	return []string{"upload", "upload_retrying"}

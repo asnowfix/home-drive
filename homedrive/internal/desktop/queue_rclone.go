@@ -45,23 +45,41 @@ func queueEntries(v any, limit int) ([]feed.QueueEntry, int, error) {
 	}
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Slice {
-		return nil, 0, fmt.Errorf("desktop: vfs/queue returned %T, want a slice", v)
+		return nil, 0, fmt.Errorf("%w: vfs/queue returned %T, want a slice", feed.ErrQueueShape, v)
 	}
 	total := rv.Len()
 	out := make([]feed.QueueEntry, 0, min(total, limit))
 	for i := 0; i < total && i < limit; i++ {
 		el := rv.Index(i)
 		if el.Kind() != reflect.Struct {
-			return nil, 0, fmt.Errorf("desktop: vfs/queue entry is a %s, want a struct", el.Kind())
+			return nil, 0, fmt.Errorf("%w: vfs/queue entry is a %s, want a struct", feed.ErrQueueShape, el.Kind())
 		}
-		name, size := el.FieldByName("Name"), el.FieldByName("Size")
-		tries, up := el.FieldByName("Tries"), el.FieldByName("Uploading")
-		if !name.IsValid() || !size.IsValid() || !tries.IsValid() || !up.IsValid() ||
-			name.Kind() != reflect.String || size.Kind() != reflect.Int64 || tries.Kind() != reflect.Int ||
-			up.Kind() != reflect.Bool {
-			return nil, 0, fmt.Errorf("desktop: vfs/queue entry %s has an unexpected shape", el.Type())
+		name, e1 := fieldOf(el, "Name", reflect.String)
+		size, e2 := fieldOf(el, "Size", reflect.Int64)
+		tries, e3 := fieldOf(el, "Tries", reflect.Int)
+		up, e4 := fieldOf(el, "Uploading", reflect.Bool)
+		if err := errors.Join(e1, e2, e3, e4); err != nil {
+			return nil, 0, fmt.Errorf("%w: %s: %w", feed.ErrQueueShape, el.Type(), err)
 		}
 		out = append(out, feed.QueueEntry{Name: name.String(), Size: size.Int(), Tries: int(tries.Int()), Uploading: up.Bool()})
 	}
 	return out, total, nil
+}
+
+// fieldOf returns the named field of struct v with the given kind. It
+// resolves through the type and walks embedded pointers with FieldByIndexErr,
+// so a nil embedded pointer is an error, not a panic.
+func fieldOf(v reflect.Value, name string, kind reflect.Kind) (reflect.Value, error) {
+	sf, ok := v.Type().FieldByName(name)
+	if !ok {
+		return reflect.Value{}, fmt.Errorf("no field %s", name)
+	}
+	f, err := v.FieldByIndexErr(sf.Index)
+	if err != nil {
+		return reflect.Value{}, fmt.Errorf("field %s: %w", name, err)
+	}
+	if f.Kind() != kind {
+		return reflect.Value{}, fmt.Errorf("field %s is a %s, want %s", name, f.Kind(), kind)
+	}
+	return f, nil
 }

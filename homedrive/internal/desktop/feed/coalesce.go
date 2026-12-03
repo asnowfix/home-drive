@@ -43,7 +43,9 @@ func (p *pending) add(k pendKey) int {
 
 // take empties the buffer and returns the records to publish: duplicates
 // dropped, and each directory with more than collapseThreshold item records
-// replaced by one subtree record at the position of its first item.
+// replaced by one subtree record at the position of its first item. The
+// count is per direct parent directory, as the design words it ("under one
+// directory"); items in deeper directories are not added to it.
 func (p *pending) take() []pendKey {
 	order := p.order
 	p.order, p.seen = nil, nil

@@ -276,16 +276,83 @@ func TestTicker_BigQueueBacksOff(t *testing.T) {
 	}
 }
 
-func TestTicker_QueueErrorKeepsLastSnapshot(t *testing.T) {
-	r := newRig(t)
-	r.stats.set(func(s *control.CacheStats) { s.UploadsQueued = 1 })
-	r.queue.set([]QueueEntry{{Name: "a"}}, 0)
-	r.start(t)
-	r.queue.mu.Lock()
-	r.queue.err = context.DeadlineExceeded
-	r.queue.mu.Unlock()
-	r.pass()
-	if r.f.TransferOf("a").State != TransferQueued {
-		t.Error("a failed snapshot must keep the previous one")
+func TestTicker_QueueErrorDropsSnapshot(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantTokens string
+	}{
+		{"Transient", context.DeadlineExceeded, "[upload upload_retrying]"},
+		{"ShapeChanged", fmt.Errorf("%w: renamed field", ErrQueueShape), "[]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.stats.set(func(s *control.CacheStats) { s.UploadsQueued = 1 })
+			r.queue.set([]QueueEntry{{Name: "a"}}, 0)
+			r.start(t)
+			if r.f.TransferOf("a").State != TransferQueued {
+				t.Fatal("setup: no snapshot")
+			}
+			r.queue.mu.Lock()
+			r.queue.err = tc.err
+			r.queue.mu.Unlock()
+			r.pass()
+			if r.f.Queue() != nil || r.f.TransferOf("a") != (Transfer{}) {
+				t.Error("a failed snapshot must leave the transfer unknown, not stale")
+			}
+			if got := fmt.Sprint(r.f.Features()); got != tc.wantTokens {
+				t.Errorf("features = %s, want %s", got, tc.wantTokens)
+			}
+			calls := r.queue.count()
+			r.pass()
+			r.pass()
+			if r.queue.count() != calls+2 {
+				t.Error("the ticker must keep retrying the snapshot")
+			}
+			// Recovery restores the snapshot and the tokens.
+			r.queue.mu.Lock()
+			r.queue.err = nil
+			r.queue.mu.Unlock()
+			r.pass()
+			if r.f.TransferOf("a").State != TransferQueued || fmt.Sprint(r.f.Features()) != "[upload upload_retrying]" {
+				t.Error("a successful snapshot must restore the state")
+			}
+		})
+	}
+}
+
+func TestTicker_FirstBigSnapshotIsOneSubtree(t *testing.T) {
+	tests := []struct {
+		name  string
+		n     int
+		want  string
+		items int
+	}{
+		{"AtThreshold", collapseThreshold, "", collapseThreshold},
+		{"AboveThreshold", collapseThreshold + 1, "subtree:", 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.stats.set(func(s *control.CacheStats) { s.UploadsQueued = tc.n })
+			entries := make([]QueueEntry, tc.n)
+			for i := range entries {
+				entries[i] = QueueEntry{Name: fmt.Sprintf("d%d/f", i)} // distinct dirs: no coalescer collapse
+			}
+			r.queue.set(entries, 0)
+			r.start(t)
+			r.clk.Advance(coalesceWindow)
+			recs := r.records()
+			if tc.want != "" && fmt.Sprint(recs) != "["+tc.want+"]" {
+				t.Errorf("records = %v, want one %s", recs, tc.want)
+			}
+			if tc.want == "" && len(recs) != tc.items {
+				t.Errorf("got %d records, want %d items", len(recs), tc.items)
+			}
+			if r.f.Queue().Len() != tc.n {
+				t.Error("the snapshot must still hold every entry")
+			}
+		})
 	}
 }
