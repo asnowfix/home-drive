@@ -103,6 +103,11 @@ jobs:
       - name: Test
         run: go test -race -coverprofile=coverage.out ./homedrive/...
 
+      # Nautilus extension (design nautilus-extension.md section 10): stdlib
+      # unittest against a fake agent; no Nautilus, no gi, no network.
+      - name: Nautilus extension tests (Python)
+        run: python3 -I -m unittest discover -s homedrive/nautilus/tests
+
       - name: Coverage gate (> 70%)
         run: |
           pct=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d %)

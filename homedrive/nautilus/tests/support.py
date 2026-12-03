@@ -13,6 +13,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 NAUTILUS_DIR = os.path.dirname(_HERE)
@@ -74,6 +75,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
+    def handle_error(self, request, client_address):
+        pass   # clients that time out on purpose leave broken pipes behind
+
 
 class FakeAgent:
     def __init__(self):
@@ -91,7 +95,7 @@ class FakeAgent:
         self.release = threading.Event()
         self.server = _Server(self.sock, _Handler)
         self.server.agent = self
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def close(self):
         self.release.set()
@@ -192,6 +196,11 @@ class Harness:
         self.engine = hd_engine.Engine(
             self.model, lambda: base.load_discovery(agent.dir), self.posted.append, notifier=self.notifier)
 
+    def close(self):
+        for c in (self.engine._sclient, getattr(self.engine, "_wclient", None)):
+            if c is not None and hasattr(c, "close"):
+                c.close()
+
     def pump(self):
         while self.posted:
             self.posted.pop(0)()
@@ -205,3 +214,21 @@ class Harness:
         """One status round trip, then apply it."""
         self.engine.status_step()
         self.pump()
+
+
+class EngineCase(unittest.TestCase):
+    def setUp(self):
+        self.agent = FakeAgent()
+        self.addCleanup(self.agent.close)
+        self.agent.write_discovery()
+        self.h = Harness(self.agent)
+        self.addCleanup(lambda: self.h.close())
+        self.e, self.m = self.h.engine, self.h.model
+
+    def up(self):
+        self.assertTrue(self.h.connect())
+        self.assertEqual(self.m.status, "up")
+
+    def see(self, *paths):
+        for p in paths:
+            self.m.see(p, FakeFile(MOUNT + "/" + p))

@@ -213,6 +213,17 @@ class Engine:
         self._main(self._set_status, "down")
 
     # --------------------------------------------------------- status worker
+    def _status_loop(self):
+        delay = 1
+        while not self.stop_evt.is_set():
+            if self.connected:
+                self.status_step()
+            elif self.connect_step():
+                delay = 1
+            else:   # back off 1, 2, 4 ... 30 s, re-reading the discovery file each time
+                self.stop_evt.wait(delay)
+                delay = min(delay * 2, base.BACKOFF_MAX)
+
     def connect_step(self):
         """One reconnect attempt: re-read the discovery file, GET /v1/mount.
         Returns True when connected."""
@@ -239,7 +250,7 @@ class Engine:
             self._main(self._set_status, "unsupported")
             return False
         self.socket_path, self.epoch, self.since = disc.socket_path, doc.get("epoch"), doc.get("seq", 0)
-        self._timeouts = 0
+        self._timeouts, self._max_batch = 0, base.BATCH_PATHS
         self.gen += 1
         with self.cond:
             self.connected = True
@@ -293,7 +304,6 @@ class Engine:
             if code == 200 and isinstance(doc, dict):
                 self._main(self._apply_mount, doc)
         elif code == 200 and isinstance(doc, dict) and isinstance(doc.get("items"), list):
-            self._max_batch = min(base.BATCH_PATHS, self._max_batch * 2)
             self._main(self._apply_status, batch, doc["items"])
         elif code == 413 and len(batch) > 1:
             self._max_batch = len(batch) // 2   # halve and retry (6.6.3)
