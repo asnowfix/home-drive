@@ -54,7 +54,7 @@ func TestStore_Load(t *testing.T) {
 				}
 			}
 			s := newSvc(t, newFakeFS(nil), gib, func(o *Options) { o.Dir = dir })
-			if got := s.Roots(); !reflect.DeepEqual(got, append([]string{}, tc.want...)) && !(len(got) == 0 && len(tc.want) == 0) {
+			if got := s.Roots(); len(got) != len(tc.want) || (len(got) > 0 && !reflect.DeepEqual(got, tc.want)) {
 				t.Errorf("roots = %v, want %v", got, tc.want)
 			}
 			_, err := os.Stat(filepath.Join(dir, storeFile+".corrupt"))

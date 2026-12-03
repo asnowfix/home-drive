@@ -46,7 +46,7 @@ func TestOnChange_Hook(t *testing.T) {
 	}
 	var got []ev
 	s := newSvc(t, newFakeFS(testTree()), 256*gib, nil)
-	s.Pin(context.Background(), []string{"Docs"}) // no hook set: must not panic
+	_, _ = s.Pin(context.Background(), []string{"Docs"}) // no hook set: must not panic
 	s.SetOnChange(func(p string, sub bool) { got = append(got, ev{p, sub}) })
 	_, _ = s.Pin(context.Background(), []string{"Photos", "Docs/sub"}) // second is a no-op
 	_, _ = s.Unpin(context.Background(), []string{"Docs"})
