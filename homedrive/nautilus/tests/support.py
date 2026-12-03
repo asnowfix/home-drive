@@ -27,6 +27,7 @@ for _p in (LIB_DIR,):
 import hd_base as base  # noqa: E402
 import hd_engine  # noqa: E402
 import hd_model  # noqa: E402
+import hd_model as mdl  # noqa: E402
 
 MOUNT = "/mnt/hd-test/HomeDrive"
 RESOLVED = "/data/hd-test/HomeDrive"
@@ -236,3 +237,34 @@ class EngineCase(unittest.TestCase):
     def see(self, *paths):
         for p in paths:
             self.m.see(p, FakeFile(MOUNT + "/" + p))
+
+
+ext = load_extension()
+
+
+class Rig:
+    """A Logic over an engine whose main-loop callbacks are collected."""
+
+    def __init__(self, status="up"):
+        self.model = mdl.Model()
+        self.posted = []
+        self.engine = hd_engine.Engine(self.model, lambda: None, self.posted.append,
+                                       notifier=FakeNotifier())
+        self.engine.mounts = (MOUNT, RESOLVED)
+        self.model.status = status
+        self.model.mount = mount_doc()
+        self.model.features = frozenset(FEATURES)
+        self.logic = ext.Logic(self.engine)
+
+    def pump(self):
+        while self.posted:
+            self.posted.pop(0)()
+
+    def file(self, rel, scheme="file", root=MOUNT):
+        return FakeFile(root + "/" + rel if rel else root, scheme)
+
+    def state(self, rel, **item):
+        self.model.put(rel, mdl.encode_item(item, self.model.features, 0))
+
+    def labels(self, entries):
+        return [(l, s) for l, s, _ in entries]
