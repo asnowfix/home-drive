@@ -56,5 +56,6 @@ func runMount(cmd *cobra.Command, configPath string) error {
 		Notifier: desktop.NewNotifier(env),
 		Env:      env,
 		Log:      slog.Default(),
+		Version:  version,
 	})
 }

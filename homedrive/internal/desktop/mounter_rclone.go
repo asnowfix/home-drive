@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
+
 	// Desktop-only rclone packages (see the homedrive-rclone-import skill):
 	// the CI grep restricts them to this package and cmd/homedrive/mount*.go.
 	_ "github.com/rclone/rclone/cmd/mount2" // registers the "mount2" FUSE binding with mountlib
@@ -14,6 +16,7 @@ import (
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configfile"
+	"github.com/rclone/rclone/fs/rc"
 	"github.com/rclone/rclone/vfs/vfscommon"
 )
 
@@ -132,3 +135,23 @@ func (m *rcloneMount) LazyUnmount() error {
 func (m *rcloneMount) Close() { m.mp.VFS.Shutdown() }
 
 func (m *rcloneMount) Done() <-chan error { return m.mp.ErrChan }
+
+// CacheStats implements control.StatsSource from VFS.Stats(). The values it
+// reads (bytesUsed, files, outOfSpace, uploadsQueued, uploadsInProgress) are
+// the vfs/stats fields of vfs/vfscache.Cache.Stats.
+func (m *rcloneMount) CacheStats() (control.CacheStats, bool) {
+	if m.mp.VFS == nil {
+		return control.CacheStats{}, false
+	}
+	dc, ok := m.mp.VFS.Stats()["diskCache"].(rc.Params)
+	if !ok {
+		return control.CacheStats{}, false
+	}
+	var st control.CacheStats
+	st.UsedBytes, _ = dc["bytesUsed"].(int64)
+	st.Files, _ = dc["files"].(int)
+	st.OutOfSpace, _ = dc["outOfSpace"].(bool)
+	st.UploadsQueued, _ = dc["uploadsQueued"].(int)
+	st.UploadsInProgress, _ = dc["uploadsInProgress"].(int)
+	return st, true
+}
