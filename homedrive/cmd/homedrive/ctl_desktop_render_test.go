@@ -7,26 +7,6 @@ import (
 	"testing"
 )
 
-func TestFormatPinBytes_Cases(t *testing.T) {
-	tests := []struct {
-		n    int64
-		want string
-	}{
-		{0, "0 B"},
-		{512, "512 B"},
-		{1536, "1.5 KiB"},
-		{4831838208, "4.5 GiB"},
-		{193273528320, "180 GiB"},
-		{220117811200, "205 GiB"},
-		{274877906944, "256 GiB"},
-	}
-	for _, tt := range tests {
-		if got := formatPinBytes(tt.n); got != tt.want {
-			t.Errorf("formatPinBytes(%d) = %q, want %q", tt.n, got, tt.want)
-		}
-	}
-}
-
 func TestCtlDesktop_ErrorRendering(t *testing.T) {
 	const sentence = `"Photos" needs 180 GiB. Pinned items would use 230 GiB, above the pin limit of 205 GiB (80% of the 256 GiB cache).`
 	tests := []struct {
@@ -61,6 +41,9 @@ func TestCtlDesktop_ErrorRendering(t *testing.T) {
 		{"drive_unreachable", "pin", 503, `{"code":"drive_unreachable"}`, []string{"cannot be reached; try again when online (drive_unreachable)"}},
 		{"shutting_down", "pin", 503, `{"error":"the agent is shutting down","code":"shutting_down"}`,
 			[]string{"the agent is shutting down (shutting_down)"}},
+		{"bad_request", "pin", 400, `{"error":"paths must hold at least one path","code":"bad_request"}`,
+			[]string{"paths must hold at least one path (bad_request)"}},
+		{"internal", "pin", 500, `{"code":"internal"}`, []string{"internal error; see its log (internal)"}},
 		{"non-json body", "pin", 502, `oops`, []string{"Bad Gateway"}},
 	}
 	for _, tt := range tests {

@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/pins"
 )
 
 // rawInt reads an integer field of an error body; ok is false if absent.
@@ -43,6 +44,8 @@ var codeHints = map[string]string{
 	"batch_too_large":   "too many paths in one request",
 	"conflict_retry":    "the pin set changed during the request; try again",
 	"body_too_large":    "request body is too large",
+	"bad_request":       "the agent rejected the request",
+	"internal":          "the agent hit an internal error; see its log",
 }
 
 // renderAPIError turns a refusal into the text shown to the user. For
@@ -74,29 +77,6 @@ func renderAPIError(e *apiError) string {
 	return b.String()
 }
 
-// formatPinBytes renders n like the agent's refusal sentence: binary units,
-// one decimal below 100 units and none above ("180 GiB", "4.5 GiB"). It
-// mirrors pins.FormatBytes so one refusal does not mix styles; switch to
-// that function once this branch has the pins package.
-func formatPinBytes(n int64) string {
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
-	v := float64(n)
-	i := 0
-	for v >= 1024 && i < len(units)-1 {
-		v /= 1024
-		i++
-	}
-	prec := 1
-	if v >= 100 || i == 0 {
-		prec = 0
-	}
-	s := strconv.FormatFloat(v, 'f', prec, 64)
-	if prec > 0 {
-		s = strings.TrimSuffix(s, ".0")
-	}
-	return s + " " + units[i]
-}
-
 func orRoot(p string) string {
 	if p == "" {
 		return "/"
@@ -114,7 +94,7 @@ func writeLimitNumbers(b *strings.Builder, e *apiError) {
 	}
 	for _, r := range rows {
 		if n, ok := e.rawInt(r.key); ok {
-			fmt.Fprintf(b, "\n  %-13s %s (%d bytes)", r.label+":", formatPinBytes(n), n)
+			fmt.Fprintf(b, "\n  %-13s %s (%d bytes)", r.label+":", pins.FormatBytes(n), n)
 		}
 	}
 }
