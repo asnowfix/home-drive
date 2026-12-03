@@ -310,6 +310,17 @@ func TestTicker_QueueErrorDropsSnapshot(t *testing.T) {
 			if r.queue.count() != calls+2 {
 				t.Error("the ticker must keep retrying the snapshot")
 			}
+			// Dropping a non-empty snapshot makes clients refetch, once: the
+			// later failures drop nothing.
+			n := 0
+			for _, rec := range r.records() {
+				if rec == "subtree:" {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("subtree records for the dropped snapshot = %d, want 1 (%v)", n, r.records())
+			}
 			// Recovery restores the snapshot and the tokens.
 			r.queue.mu.Lock()
 			r.queue.err = nil

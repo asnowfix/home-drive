@@ -534,7 +534,7 @@ under one directory in that window collapse into a single `subtree` record.
 | `upload_failed` / `download_failed` with message | `GuardFs` records each failed `Put`/`Update`/`Open` per path, and clears it on that path's next success. rclone keeps no error text (B7). | D2 | `IssueTable` LRU **1,000**, 256 B messages | immediate (`item`) |
 | `download_queued` | the pinner's warm-up queue only. The VFS has no download queue (B4). | D5 | the pinner's queue | on enqueue and dequeue |
 | conflict | **not in the agent**: derived by the extension (6.3). D4's copies, and deletions seen by D2, arrive as `item` records. | client | client `copies` | as Nautilus loads the folder |
-| `cache` | `CacheProbe` (below) | D5 | no table; ≤ 64 KiB read per path | as of rclone's last save; may lag for an open file *(inferred)* |
+| `cache` | `CacheProbe` (below) | D5 | no table; ≤ 64 KiB read per path | as of rclone's last save; rclone writes the ranges when it closes the cache item, about 5 s after the last handle closes, so `cache` lags for an open or just-closed file |
 | remote changes | `GuardFs.Features()` chains `ChangeNotify`: it records `(path, EntryType)` as an `item` record, then calls the VFS callback unchanged. The hook point is verified (`vfs/vfs.go:252-256`); that the chain works end to end is *to verify* in D2. | D2 | the ring | poll interval (30 s) + ≈ 0.5 s; **none without D2** |
 | `drive.reachable` | the outcome of `GuardFs`'s last remote call | D2 | scalars | immediate (`mount`) |
 

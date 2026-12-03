@@ -184,7 +184,11 @@ func (f *Feed) snapshotQueue(now time.Time) {
 // per streak of failures, and marks the queue source broken when rclone's
 // entry shape changed, which removes the upload feature tokens.
 func (f *Feed) queueFailed(err error) {
-	f.snap.Store(nil)
+	if f.snap.Swap(nil).Len() > 0 {
+		// Clients show upload states from the dropped snapshot; make them
+		// refetch instead of keeping stale ones.
+		f.Emit("", KindSubtree)
+	}
 	if errors.Is(err, ErrQueueShape) {
 		f.queueBroken.Store(true)
 	}
