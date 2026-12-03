@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -220,5 +221,36 @@ func TestHandlers_MountDocument(t *testing.T) {
 	}
 	if doc.Cache.Pinned == nil || *doc.Cache.Pinned != 10*gib+3*kib || doc.Cache.Limit == nil || *doc.Cache.Limit != 256*gib*4/5 {
 		t.Errorf("cache = %+v", doc.Cache)
+	}
+}
+
+func TestHandlers_BatchAtTheLimit(t *testing.T) {
+	files := map[string]int64{}
+	var paths []string
+	for i := 0; i < MaxBatch+1; i++ {
+		name := fmt.Sprintf("f%03d", i)
+		files[name] = 1
+		paths = append(paths, name)
+	}
+	body := func(n int) string {
+		b, _ := json.Marshal(map[string]any{"paths": paths[:n]})
+		return string(b)
+	}
+	// A 125-byte cap gives a limit of exactly 100 bytes: 100 one-byte files
+	// fit, and the 101st path is refused by the batch limit before any sizing.
+	s := newSvc(t, newFakeFS(files), 125, nil)
+	c := startAgent(t, s)
+	if status, m := post(t, c, "/v1/pin", body(MaxBatch+1)); status != 413 || m["code"] != "batch_too_large" {
+		t.Fatalf("101 paths: status %d body %v", status, m)
+	}
+	if len(s.Roots()) != 0 {
+		t.Errorf("roots after a refused batch = %d", len(s.Roots()))
+	}
+	if status, m := post(t, c, "/v1/pin", body(MaxBatch)); status != 200 || m["pinned_bytes"] != float64(100) {
+		t.Fatalf("100 paths at the limit: status %d body %v", status, m)
+	}
+	// One more byte is over the limit.
+	if status, m := post(t, c, "/v1/pin", `{"paths":["f100"]}`); status != 409 || m["code"] != "pin_limit" {
+		t.Errorf("past the limit: status %d body %v", status, m)
 	}
 }

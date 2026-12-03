@@ -15,18 +15,18 @@ const (
 	// DefaultSizingTimeout is the 20 s deadline of a pin request (Q10).
 	DefaultSizingTimeout = 20 * time.Second
 	// DefaultInterval is how often the pinner revisits every pinned folder.
-	// desktop-mode.md section 8.2 says "after each cache-clean tick" (10 s);
-	// a full pass lists and opens every pinned file, so on a small board it
-	// runs every few minutes instead. Changes under a pinned folder trigger
-	// an immediate pass of that folder (Service.NotifyChange).
-	DefaultInterval = 5 * time.Minute
+	// desktop-mode.md section 8.2 says "after each cache-clean tick" (10 s
+	// by default). A pass costs one directory listing per folder (VFS dir
+	// cache) and one small metadata read per file, so one minute is cheap;
+	// changes under a pinned folder trigger an immediate pass of that
+	// folder (Service.NotifyChange).
+	DefaultInterval = time.Minute
 	// DefaultDebounce coalesces bursts of changes before a folder pass.
 	DefaultDebounce = 2 * time.Second
 	// DefaultMaxQueue bounds the files waiting to be read fully.
-	DefaultMaxQueue = 4096
-	// DefaultMaxWarmed bounds the remembered fingerprints of files already
-	// read fully (about 100 bytes each).
-	DefaultMaxWarmed = 32768
+	DefaultMaxQueue = 512
+	// DefaultStopTimeout bounds how long Stop waits for the pinner.
+	DefaultStopTimeout = 2 * time.Second
 	// The 80% rule: pinned bytes may use at most 4/5 of the cache cap.
 	limitNum, limitDen = 4, 5
 )
@@ -48,12 +48,17 @@ type Options struct {
 	// injectable clock of the sizing deadline.
 	SizingTimeout time.Duration
 	After         func(time.Duration) <-chan time.Time
-	// Interval (0: 5 min), Debounce (0: 2 s), MaxQueue (0: 4096) and
-	// MaxWarmed (0: 32768) tune the pinner.
-	Interval  time.Duration
-	Debounce  time.Duration
-	MaxQueue  int
-	MaxWarmed int
+	// Interval (0: 1 min), Debounce (0: 2 s), MaxQueue (0: 512) and
+	// StopTimeout (0: 2 s) tune the pinner.
+	Interval    time.Duration
+	Debounce    time.Duration
+	MaxQueue    int
+	StopTimeout time.Duration
+	// RecentFor (0: 15 s) is how long a file read fully is left alone.
+	RecentFor time.Duration
+	// Probe reports what the VFS cache holds of a file; nil means unknown
+	// for every file, and the pinner then reads only new or changed files.
+	Probe CacheProbe
 }
 
 // Kind is the pin state of a path.
@@ -118,7 +123,11 @@ func NewService(opt Options) (*Service, error) {
 		opt.After = time.After
 	}
 	s := &Service{opt: opt, log: opt.Log, store: newStore(opt.Dir)}
-	s.roots = s.store.load(s.log)
+	roots, err := s.store.load(s.log)
+	if err != nil {
+		return nil, err
+	}
+	s.roots = roots
 	if opt.OnChange != nil {
 		s.SetOnChange(opt.OnChange)
 	}

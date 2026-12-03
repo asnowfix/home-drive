@@ -40,6 +40,10 @@ func cleanBatch(paths []string) ([]string, error) {
 	return out, nil
 }
 
+// maxPinAttempts bounds the retries when the pin set changes between the
+// sizing and the commit of one request.
+const maxPinAttempts = 3
+
 // Pin pins the mount-relative paths, all or nothing (design 6.6.2).
 //
 //   - A folder that contains pinned items absorbs them: the inner pins go
@@ -50,17 +54,56 @@ func cleanBatch(paths []string) ([]string, error) {
 //   - Sizing a folder lists it under the sizing deadline: ErrSizingTimeout
 //     past it, ErrDriveUnreachable when a listing fails, a *PathError
 //     wrapping ErrNotExist for a missing path. Nothing is pinned then.
+//
+// Sizing runs without the operation lock (it can take the whole deadline),
+// so Unpin and the pinner are not held up by it. The rules are then applied
+// to the current pin set under the lock, with the sizes already known.
 func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 	req, err := cleanBatch(paths)
 	if err != nil {
 		return Result{}, err
 	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	parent := ctx
 	ctx, finish := s.sizingContext(parent)
 	defer finish()
+	sizes := make(map[string]int64, len(req))
+	for attempt := 0; attempt < maxPinAttempts; attempt++ {
+		if err := s.measureNeeded(ctx, parent, req, sizes, finish); err != nil {
+			return Result{}, err
+		}
+		res, missing, err := s.applyPin(req, sizes)
+		if !missing {
+			return res, err
+		}
+	}
+	return Result{}, errors.New("pins: the pin set kept changing during the request, try again")
+}
 
+// measureNeeded sizes the paths that are not pinned in the current set and
+// not measured yet.
+func (s *Service) measureNeeded(ctx, parent context.Context, req []string, sizes map[string]int64, finish func() bool) error {
+	s.mu.RLock()
+	snap := copyRoots(s.roots)
+	s.mu.RUnlock()
+	for _, p := range req {
+		if _, done := sizes[p]; done || lookup(snap, p).Kind != NotPinned {
+			continue
+		}
+		size, err := s.measure(ctx, p)
+		if err != nil {
+			return s.mapSizingErr(parent, p, err, finish)
+		}
+		sizes[p] = size
+	}
+	return nil
+}
+
+// applyPin applies the pin rules to the current set under the operation
+// lock, using sizes. missing is true when a path that is no longer pinned
+// has not been sized (the set changed meanwhile) and nothing was done.
+func (s *Service) applyPin(req []string, sizes map[string]int64) (res Result, missing bool, err error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.RLock()
 	work := copyRoots(s.roots)
 	s.mu.RUnlock()
@@ -74,14 +117,18 @@ func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 		if lookup(work, p).Kind != NotPinned {
 			continue
 		}
-		if err := s.addRoot(ctx, parent, work, p, finish); err != nil {
-			return Result{}, err
+		size, ok := sizes[p]
+		if !ok {
+			return Result{}, true, nil
+		}
+		if err := s.addRoot(work, p, size); err != nil {
+			return Result{}, false, err
 		}
 		added = append(added, p)
 	}
 	if len(added) > 0 {
 		if err := s.commit(work); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		for _, p := range added {
 			s.emit(p, true)
@@ -89,15 +136,11 @@ func (s *Service) Pin(ctx context.Context, paths []string) (Result, error) {
 		}
 		s.log.Info("pinned", "op", "pin", "count", len(added), "pinned_bytes", sumBytes(work))
 	}
-	return Result{Paths: req, PinnedBytes: sumBytes(work), LimitBytes: s.LimitBytes()}, nil
+	return Result{Paths: req, PinnedBytes: sumBytes(work), LimitBytes: s.LimitBytes()}, false, nil
 }
 
-// addRoot sizes p and adds it to work, absorbing the roots below it.
-func (s *Service) addRoot(ctx, parent context.Context, work map[string]int64, p string, finish func() bool) error {
-	size, err := s.measure(ctx, p)
-	if err != nil {
-		return s.mapSizingErr(parent, p, err, finish)
-	}
+// addRoot adds p of the given size to work, absorbing the roots below it.
+func (s *Service) addRoot(work map[string]int64, p string, size int64) error {
 	var absorbed []string
 	total := sumBytes(work)
 	for q, b := range work {

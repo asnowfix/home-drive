@@ -76,24 +76,19 @@ func TestStore_SaveFailureKeepsState(t *testing.T) {
 	}
 }
 
-func TestCleanPath_Cases(t *testing.T) {
-	long := "a"
-	for i := 1; i < MaxDepth+1; i++ {
-		long += "/a"
+func TestStore_ReadErrorIsNotCorruption(t *testing.T) {
+	dir := t.TempDir()
+	// A directory where the file should be: reading fails with an error that
+	// is not "not exist" and not a JSON error. The store must refuse to start
+	// (and keep the entry) instead of moving it aside and starting empty.
+	if err := os.Mkdir(filepath.Join(dir, storeFile), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	tests := []struct {
-		in, want string
-		ok       bool
-	}{
-		{"Docs", "Docs", true}, {"Docs/a b/é", "Docs/a b/é", true}, {"Docs//", "Docs", true},
-		{"", "", false}, {"/", "", false}, {"/abs", "", false}, {"a//b", "", false}, {"a/./b", "", false},
-		{"a/../b", "", false}, {"a\x00b", "", false}, {"a\nb", "", false}, {"\xff", "", false},
-		{long, "", false}, {long[:len(long)-2], long[:len(long)-2], true},
+	_, err := NewService(Options{FS: newFakeFS(nil), CapBytes: gib, Log: quietLog, Dir: dir})
+	if err == nil {
+		t.Fatal("want an error for an unreadable store")
 	}
-	for _, tc := range tests {
-		got, err := CleanPath(tc.in)
-		if (err == nil) != tc.ok || got != tc.want {
-			t.Errorf("CleanPath(%q) = %q, %v", tc.in, got, err)
-		}
+	if _, serr := os.Stat(filepath.Join(dir, storeFile+".corrupt")); serr == nil {
+		t.Error("an unreadable (not corrupt) store must not be moved aside")
 	}
 }

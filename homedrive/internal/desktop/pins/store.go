@@ -39,28 +39,32 @@ func newStore(dir string) *store {
 	return &store{path: filepath.Join(dir, storeFile)}
 }
 
-// load reads the pin set. A missing file is an empty set. An unreadable or
-// corrupt file is moved aside (so the evidence is kept) and gives an empty
-// set: a damaged pin list must not stop the mount. Invalid, nested or
+// load reads the pin set. A missing file is an empty set. A file that is
+// not valid JSON is moved aside (so the evidence is kept) and gives an empty
+// set: a damaged pin list must not stop the mount. Any other read error
+// (permissions, I/O) is returned: starting empty would let the next save
+// overwrite pins that are only temporarily unreadable. Invalid, nested or
 // surplus entries are dropped.
-func (s *store) load(log *slog.Logger) map[string]int64 {
+func (s *store) load(log *slog.Logger) (map[string]int64, error) {
 	roots := make(map[string]int64)
 	if s.path == "" {
-		return roots
+		return roots, nil
 	}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return roots
-	}
-	var doc storeDoc
-	if err == nil {
-		err = json.Unmarshal(b, &doc)
+		return roots, nil
 	}
 	if err != nil {
+		return nil, fmt.Errorf("pins: read store: %w", err)
+	}
+	var doc storeDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
 		bad := s.path + ".corrupt"
-		log.Error("pin store unreadable, starting with no pins", "op", "pins", "error", err, "moved_to", bad)
-		_ = os.Rename(s.path, bad)
-		return roots
+		log.Error("pin store is not valid JSON, starting with no pins", "op", "pins", "error", err, "moved_to", bad)
+		if rerr := os.Rename(s.path, bad); rerr != nil {
+			return nil, fmt.Errorf("pins: move corrupt store aside: %w", rerr)
+		}
+		return roots, nil
 	}
 	for _, r := range doc.Roots {
 		p, err := CleanPath(r.Path)
@@ -70,7 +74,7 @@ func (s *store) load(log *slog.Logger) map[string]int64 {
 		}
 		roots[p] = r.Bytes
 	}
-	return dropNested(roots)
+	return dropNested(roots), nil
 }
 
 // dropNested removes roots that lie below another root.
@@ -115,9 +119,25 @@ func (s *store) save(roots map[string]int64) error {
 	if werr == nil {
 		werr = os.Rename(name, s.path)
 	}
+	if werr == nil {
+		werr = syncDir(filepath.Dir(s.path))
+	}
 	if werr != nil {
 		_ = os.Remove(name)
 		return fmt.Errorf("pins: write store: %w", werr)
 	}
 	return nil
+}
+
+// syncDir makes a rename durable by fsyncing the parent directory.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

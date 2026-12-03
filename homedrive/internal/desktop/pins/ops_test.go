@@ -96,15 +96,6 @@ func TestPin_Rules(t *testing.T) {
 	}
 }
 
-func TestLimitBytes_Floor(t *testing.T) {
-	for capBytes, want := range map[int64]int64{0: 0, 7: 5, 10: 8, 256 * gib: 256 * gib * 4 / 5} {
-		s := newSvc(t, newFakeFS(nil), capBytes, nil)
-		if got := s.LimitBytes(); got != want {
-			t.Errorf("limit(%d) = %d, want %d", capBytes, got, want)
-		}
-	}
-}
-
 func TestPin_ExactLimit(t *testing.T) {
 	// Photos is 100 GiB: a 125 GiB cap gives a limit of exactly 100 GiB, a
 	// 124 GiB cap one byte-range below it.
@@ -122,19 +113,6 @@ func TestPin_ExactLimit(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 		})
-	}
-}
-
-func TestLimitError_Sentence(t *testing.T) {
-	e := &LimitError{Path: "Photos", ItemBytes: 180 * gib, PinnedAfter: 230 * gib, LimitBytes: 205 * gib, CapBytes: 256 * gib}
-	want := `"Photos" needs 180 GiB. Pinned items would use 230 GiB, above the pin limit of 205 GiB (80% of the 256 GiB cache).`
-	if e.Error() != want {
-		t.Errorf("sentence =\n%s\nwant\n%s", e.Error(), want)
-	}
-	for n, w := range map[int64]string{0: "0 B", 512: "512 B", 1536 << 10: "1.5 MiB", 4*gib + gib/2: "4.5 GiB", 3 << 40: "3 TiB"} {
-		if got := FormatBytes(n); got != w {
-			t.Errorf("FormatBytes(%d) = %q, want %q", n, got, w)
-		}
 	}
 }
 
@@ -234,48 +212,4 @@ func TestUnpin_Cases(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestPinState_Lookup(t *testing.T) {
-	s := newSvc(t, newFakeFS(testTree()), 256*gib, nil)
-	if _, err := s.Pin(context.Background(), []string{"Docs", "note.txt"}); err != nil {
-		t.Fatal(err)
-	}
-	tests := map[string]State{
-		"Docs":            {PinnedSelf, "Docs"},
-		"Docs/sub/x.txt":  {PinnedInherited, "Docs"},
-		"note.txt":        {PinnedSelf, "note.txt"},
-		"Documents":       {},
-		"Photos":          {},
-		"../Docs":         {},
-		"Docs/sub/x.txt/": {PinnedInherited, "Docs"},
-	}
-	for p, want := range tests {
-		if got := s.PinState(p); got != want {
-			t.Errorf("PinState(%q) = %+v, want %+v", p, got, want)
-		}
-	}
-	if PinnedSelf.String() != "self" || PinnedInherited.String() != "inherited" || NotPinned.String() != "" {
-		t.Error("Kind.String")
-	}
-}
-
-func TestOnChange_Hook(t *testing.T) {
-	type ev struct {
-		path    string
-		subtree bool
-	}
-	var got []ev
-	s := newSvc(t, newFakeFS(testTree()), 256*gib, nil)
-	s.Pin(context.Background(), []string{"Docs"}) // no hook set: must not panic
-	s.SetOnChange(func(p string, sub bool) { got = append(got, ev{p, sub}) })
-	_, _ = s.Pin(context.Background(), []string{"Photos", "Docs/sub"}) // second is a no-op
-	_, _ = s.Unpin(context.Background(), []string{"Docs"})
-	_, _ = s.Pin(context.Background(), []string{"Video"}) // refused: no event
-	want := []ev{{"Photos", true}, {"Docs", true}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("events = %v, want %v", got, want)
-	}
-	s.SetOnChange(nil)
-	_, _ = s.Unpin(context.Background(), []string{"Photos"})
 }

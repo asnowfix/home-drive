@@ -4,32 +4,42 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
 )
+
+// CacheProbe tells how much of a file the VFS disk cache holds. It is
+// implemented by *cacheprobe.Probe.
+type CacheProbe interface {
+	Lookup(rel string) cacheprobe.Info
+}
 
 // pinner keeps pinned folders warm in the VFS cache (desktop-mode.md 8.2,
 // option O1).
 //
 // A pass walks a pinned folder through the VFS, one directory listing at a
-// time. A file that is new or changed since it was last read is queued, and
-// a single worker reads queued files fully, one after the other. A file read
-// before is only touched (one byte), which refreshes its access time so LRU
-// eviction takes unpinned items first.
+// time, and asks the cache itself (the CacheProbe, one small metadata read
+// per file) what is resident. A file that is not fully cached, for any
+// reason (never read, evicted, changed remotely, restart), is queued, and a
+// single worker reads queued files fully, one after the other. A fully
+// cached file is only touched (one byte) when its access time is getting
+// old, which keeps LRU eviction taking unpinned items first.
 //
-// Memory is bounded by the queue (MaxQueue paths), the fingerprints of files
-// already read (MaxWarmed entries) and the directory listings of the walk in
-// progress. A walk blocks while the queue is full instead of growing it.
-// Idle cost is one ticker.
+// Memory is bounded by the queue (MaxQueue paths), a table of files read in
+// the last 15 s (4096 paths at most) and the directory listings of the walk
+// in progress; nothing is remembered per file between passes. A
+// walk blocks while the queue is full instead of growing it. Idle cost is
+// one ticker.
 type pinner struct {
-	interval, debounce time.Duration
-	maxWarmed          int
-	queue              chan queueItem
-	kickc              chan struct{}
+	interval, debounce, stopWait, recentFor time.Duration
+	probe                                   CacheProbe
+	queue                                   chan queueItem
+	kickc                                   chan struct{}
 
 	mu       sync.Mutex
-	set      map[string]struct{} // paths in the queue or being read
-	warmed   map[string]warmEntry
-	dirty    map[string]struct{} // roots to visit after a change or a new pin
-	gen      uint32
+	set      map[string]struct{}  // paths in the queue or being read
+	recent   map[string]time.Time // files read fully lately, see recentFor
+	dirty    map[string]struct{}  // roots to visit after a change or a new pin
 	lastPass time.Time
 
 	svc    *Service
@@ -37,27 +47,32 @@ type pinner struct {
 	wg     sync.WaitGroup
 }
 
-type queueItem struct {
-	path  string
-	entry warmEntry
-}
+type queueItem struct{ path string }
 
-// warmEntry fingerprints a file that was read fully.
-type warmEntry struct {
-	size, mtime int64
-	gen         uint32
-}
+const (
+	// defaultRecentFor is how long a file read fully is not read again. rclone
+	// saves a file's ranges to its metadata only when it closes the cache
+	// item, which is --vfs-handle-caching (5 s) after the last handle
+	// closed, so until then the probe still sees the old ranges.
+	defaultRecentFor = 15 * time.Second
+	// maxRecent bounds the table; beyond it files are simply not recorded.
+	maxRecent = 4096
+)
 
 func (p *pinner) init(opt Options) {
-	p.interval, p.debounce, p.maxWarmed = opt.Interval, opt.Debounce, opt.MaxWarmed
+	p.interval, p.debounce, p.stopWait, p.recentFor = opt.Interval, opt.Debounce, opt.StopTimeout, opt.RecentFor
+	p.probe = opt.Probe
 	if p.interval <= 0 {
 		p.interval = DefaultInterval
 	}
 	if p.debounce <= 0 {
 		p.debounce = DefaultDebounce
 	}
-	if p.maxWarmed <= 0 {
-		p.maxWarmed = DefaultMaxWarmed
+	if p.recentFor <= 0 {
+		p.recentFor = defaultRecentFor
+	}
+	if p.stopWait <= 0 {
+		p.stopWait = DefaultStopTimeout
 	}
 	n := opt.MaxQueue
 	if n <= 0 {
@@ -66,7 +81,7 @@ func (p *pinner) init(opt Options) {
 	p.queue = make(chan queueItem, n)
 	p.kickc = make(chan struct{}, 1)
 	p.set = make(map[string]struct{})
-	p.warmed = make(map[string]warmEntry)
+	p.recent = make(map[string]time.Time)
 	p.dirty = make(map[string]struct{})
 }
 
@@ -81,11 +96,20 @@ func (p *pinner) start(ctx context.Context, svc *Service) {
 	go func() { defer p.wg.Done(); p.worker(ctx) }()
 }
 
+// stop cancels the pinner and waits for its goroutines, but at most
+// stopWait: the FS contract says calls return promptly once the context
+// ends, and a misbehaving one must not delay the unmount.
 func (p *pinner) stop() {
 	if p.cancel != nil {
 		p.cancel()
 	}
-	p.wg.Wait()
+	done := make(chan struct{})
+	go func() { p.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(p.stopWait):
+		p.svc.log.Warn("pinner did not stop in time, continuing", "op", "pin", "wait", p.stopWait.String())
+	}
 }
 
 // kick asks for a pass over one pinned root soon.
@@ -143,12 +167,11 @@ func (p *pinner) scanLoop(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		var roots []string
-		full := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			roots, full = p.svc.Roots(), true
+			roots = p.svc.Roots()
 		case <-p.kickc:
 			select {
 			case <-time.After(p.debounce):
@@ -158,21 +181,18 @@ func (p *pinner) scanLoop(ctx context.Context) {
 			roots = p.takeDirty()
 		}
 		if len(roots) > 0 {
-			p.pass(ctx, roots, full)
+			p.pass(ctx, roots)
 		}
 	}
 }
 
-// pass visits roots. After a complete pass over every root, fingerprints of
-// files not seen any more are forgotten.
-func (p *pinner) pass(ctx context.Context, roots []string, full bool) {
+// pass visits roots and records the sizes it saw.
+func (p *pinner) pass(ctx context.Context, roots []string) {
 	p.mu.Lock()
-	p.gen++
-	gen, last := p.gen, p.lastPass
+	last := p.lastPass
 	p.lastPass = time.Now()
 	p.mu.Unlock()
 	sizes := make(map[string]int64, len(roots))
-	complete := true
 	for _, r := range roots {
 		if ctx.Err() != nil {
 			return
@@ -180,9 +200,8 @@ func (p *pinner) pass(ctx context.Context, roots []string, full bool) {
 		if p.svc.PinState(r).Kind != PinnedSelf {
 			continue
 		}
-		total, err := p.visitRoot(ctx, r, gen, last)
+		total, err := p.visitRoot(ctx, r, last)
 		if err != nil {
-			complete = false
 			if ctx.Err() == nil {
 				p.svc.log.Warn("pinner pass failed", "op", "pin", "path", r, "error", err)
 			}
@@ -191,45 +210,97 @@ func (p *pinner) pass(ctx context.Context, roots []string, full bool) {
 		sizes[r] = total
 	}
 	p.svc.updateBytes(sizes)
-	if full && complete {
-		p.prune(gen)
-	}
 }
 
 // visitRoot walks one pinned root and returns its size.
-func (p *pinner) visitRoot(ctx context.Context, root string, gen uint32, last time.Time) (int64, error) {
+func (p *pinner) visitRoot(ctx context.Context, root string, last time.Time) (int64, error) {
 	var total int64
 	err := walkFiles(ctx, p.svc.opt.FS, root, func(path string, e Entry) error {
 		total += e.Size
-		fp := warmEntry{size: e.Size, mtime: e.ModTime.UnixNano(), gen: gen}
-		if p.needsRead(path, fp, e.ModTime.After(last)) {
-			return p.enqueue(ctx, queueItem{path: path, entry: fp})
-		}
-		if err := p.svc.opt.FS.ReadFile(ctx, path, 1); err != nil && ctx.Err() == nil {
-			p.svc.log.Debug("pinner touch failed", "op", "pin", "path", path, "error", err)
+		switch p.decide(path, e, last) {
+		case actRead:
+			return p.enqueue(ctx, queueItem{path: path})
+		case actTouch:
+			if err := p.svc.opt.FS.ReadFile(ctx, path, 1); err != nil && ctx.Err() == nil {
+				p.svc.log.Debug("pinner touch failed", "op", "pin", "path", path, "error", err)
+			}
 		}
 		return nil
 	})
 	return total, err
 }
 
-// needsRead decides between a full read and a one-byte touch. A known,
-// unchanged file is touched. An unknown file is read fully, except when the
-// fingerprint table is full and the file is older than the previous pass
-// (then it can only be touched, which keeps the table bounded).
-func (p *pinner) needsRead(path string, fp warmEntry, newer bool) bool {
+type action int
+
+const (
+	actNothing action = iota
+	actTouch
+	actRead
+)
+
+// decide chooses what to do with one file from what the cache holds.
+//
+//   - Fully cached at the current size: touch it when its access time is
+//     older than two passes (a fresh one needs nothing).
+//   - Not cached, partly cached, or cached at another size: read it fully.
+//   - Unknown (no probe, unreadable or torn metadata, a name the probe cannot
+//     map): read it fully only if it changed since the previous pass,
+//     otherwise touch it. Reading unknown files on every pass would
+//     re-read them forever.
+func (p *pinner) decide(path string, e Entry, last time.Time) action {
+	if p.readLately(path) {
+		return actNothing
+	}
+	var in cacheprobe.Info
+	if p.probe != nil {
+		in = p.probe.Lookup(path)
+	}
+	switch in.State {
+	case cacheprobe.Full:
+		if in.Size != e.Size {
+			return actRead
+		}
+		if !in.ATime.IsZero() && time.Since(in.ATime) < 2*p.interval {
+			return actNothing
+		}
+		return actTouch
+	case cacheprobe.None, cacheprobe.Partial:
+		return actRead
+	}
+	if e.ModTime.After(last) {
+		return actRead
+	}
+	return actTouch
+}
+
+// readLately reports whether the file was read fully within recentFor, and
+// forgets expired entries it meets.
+func (p *pinner) readLately(path string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	w, known := p.warmed[path]
-	if known && w.size == fp.size && w.mtime == fp.mtime {
-		w.gen = fp.gen
-		p.warmed[path] = w
-		return false
+	at, ok := p.recent[path]
+	if ok && time.Since(at) >= p.recentFor {
+		delete(p.recent, path)
+		ok = false
 	}
-	if known {
-		return true
+	return ok
+}
+
+// markRead records a completed full read; expired entries are dropped when
+// the table is full.
+func (p *pinner) markRead(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.recent) >= maxRecent {
+		for k, at := range p.recent {
+			if time.Since(at) >= p.recentFor {
+				delete(p.recent, k)
+			}
+		}
 	}
-	return len(p.warmed) < p.maxWarmed || newer
+	if len(p.recent) < maxRecent {
+		p.recent[path] = time.Now()
+	}
 }
 
 // enqueue adds a file to the queue, blocking while it is full.
@@ -270,29 +341,16 @@ func (p *pinner) read(ctx context.Context, it queueItem) {
 	if p.svc.PinState(it.path).Kind != NotPinned {
 		err = p.svc.opt.FS.ReadFile(ctx, it.path, -1)
 	}
+	if err == nil {
+		p.markRead(it.path)
+	}
 	p.mu.Lock()
 	delete(p.set, it.path)
-	if err == nil {
-		if _, known := p.warmed[it.path]; known || len(p.warmed) < p.maxWarmed {
-			it.entry.gen = p.gen
-			p.warmed[it.path] = it.entry
-		}
-	}
 	p.mu.Unlock()
 	if err != nil && ctx.Err() == nil {
 		p.svc.log.Warn("pinner read failed", "op", "pin", "path", it.path, "error", err)
 	}
 	p.svc.emit(it.path, false)
-}
-
-func (p *pinner) prune(gen uint32) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for k, w := range p.warmed {
-		if w.gen < gen {
-			delete(p.warmed, k)
-		}
-	}
 }
 
 // updateBytes records the sizes seen by a pass, persisting once and only if

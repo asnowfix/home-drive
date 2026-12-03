@@ -17,6 +17,10 @@ import (
 
 // pinVFS builds a real rclone VFS (cache mode full, like the mount) over a
 // local-backend directory, without FUSE and without any network.
+// probeBigSize is large enough that reading a few bytes leaves most of the
+// file uncached.
+const probeBigSize = 32 << 20
+
 func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 	t.Helper()
 	sandbox := t.TempDir()
@@ -25,7 +29,12 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 		t.Setenv(k, home)
 	}
 	remote := filepath.Join(sandbox, "remote")
-	for p, body := range map[string]string{"Docs/a.txt": "alpha", "Docs/sub/b.txt": "bravo!", "other.txt": "zzz", "ops.txt": "operations"} {
+	files := map[string]string{
+		"Docs/a.txt": "alpha", "Docs/sub/b.txt": "bravo!", "other.txt": "zzz", "ops.txt": "operations",
+		"probe/untouched.bin": "u", "probe/full.bin": strings.Repeat("f", 2048), "probe/empty.txt": "",
+		"probe/big.bin": strings.Repeat("b", probeBigSize),
+	}
+	for p, body := range files {
 		full := filepath.Join(remote, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 			t.Fatal(err)
@@ -48,7 +57,12 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := vfs.New(context.Background(), f, vfsOptions(spec))
+	// rclone saves a file's ranges when it closes the cache item, which is
+	// --vfs-handle-caching after the last handle closed (5 s by default):
+	// shorten it so the tests do not wait for it.
+	opt := vfsOptions(spec)
+	opt.HandleCaching = rclonefs.Duration(100 * time.Millisecond)
+	v := vfs.New(context.Background(), f, opt)
 	t.Cleanup(v.Shutdown)
 	return v, spec.CacheDir, remote
 }
@@ -57,9 +71,10 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 // are initialised once per process in practice, and re-initialising them
 // while a first VFS is still shutting down is a data race inside rclone
 // (so this test does not support -count > 1 under -race).
-func TestVFSPinFS(t *testing.T) {
+func TestVFSPinFS_RealVFS(t *testing.T) {
 	v, cacheDir, _ := pinVFS(t)
 	t.Run("operations", func(t *testing.T) { vfsPinFSOperations(t, v) })
+	t.Run("cacheprobe", func(t *testing.T) { cacheProbeOnRealVFS(t, v) })
 	t.Run("pinner", func(t *testing.T) { pinnerOnRealVFS(t, v, cacheDir) })
 }
 
@@ -107,7 +122,7 @@ func vfsPinFSOperations(t *testing.T, v *vfs.VFS) {
 // file is not.
 func pinnerOnRealVFS(t *testing.T, v *vfs.VFS, cacheDir string) {
 	svc, err := pins.NewService(pins.Options{
-		Dir: t.TempDir(), FS: vfsPinFS{v: v}, CapBytes: 1 << 30, Log: quietLog,
+		Dir: t.TempDir(), FS: vfsPinFS{v: v}, CapBytes: 1 << 30, Log: quietLog, Probe: probeFor0(t, v),
 		Debounce: time.Millisecond, Interval: time.Hour,
 	})
 	if err != nil {
@@ -134,4 +149,9 @@ func pinnerOnRealVFS(t *testing.T, v *vfs.VFS, cacheDir string) {
 			t.Errorf("unpinned file is in the cache: %s", f)
 		}
 	}
+}
+
+func probeFor0(t *testing.T, v *vfs.VFS) pins.CacheProbe {
+	p, _ := probeFor(t, v)
+	return p
 }

@@ -8,8 +8,10 @@ import (
 	"os"
 	"syscall"
 
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/pins"
 
+	"github.com/rclone/rclone/fs/rc"
 	"github.com/rclone/rclone/vfs"
 )
 
@@ -86,14 +88,20 @@ func (f vfsPinFS) ReadDir(ctx context.Context, path string) ([]pins.Entry, error
 	})
 }
 
-// ReadFile reads and discards n bytes (all of them when n < 0).
+// ReadFile reads and discards n bytes (all of them when n < 0). The whole
+// open, read and close runs in one goroutine, so when ctx ends the caller
+// returns at once (a read stuck on a stalled download cannot block a
+// shutdown) while the goroutine closes its handle as soon as the VFS lets
+// go of it, including a handle whose open finished after the caller left.
 func (f vfsPinFS) ReadFile(ctx context.Context, path string, n int64) error {
-	h, err := withCtx(ctx, func() (vfs.Handle, error) {
-		h, err := f.v.OpenFile(path, os.O_RDONLY, 0)
-		return h, mapVFSErr(err)
-	})
+	_, err := withCtx(ctx, func() (struct{}, error) { return struct{}{}, f.readFile(ctx, path, n) })
+	return err
+}
+
+func (f vfsPinFS) readFile(ctx context.Context, path string, n int64) error {
+	h, err := f.v.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
-		return err
+		return mapVFSErr(err)
 	}
 	defer func() { _ = h.Close() }()
 	var r io.Reader = ctxReader{ctx: ctx, r: h}
@@ -119,3 +127,17 @@ func (c ctxReader) Read(p []byte) (int, error) {
 
 // PinFS returns the pins.FS of the mounted VFS.
 func (m *rcloneMount) PinFS() pins.FS { return vfsPinFS{v: m.mp.VFS} }
+
+// PinProbe returns the cache probe of the mounted VFS, or nil when the VFS
+// has no disk cache.
+func (m *rcloneMount) PinProbe() pins.CacheProbe {
+	dc, ok := m.mp.VFS.Stats()["diskCache"].(rc.Params)
+	if !ok {
+		return nil
+	}
+	root, _ := dc["pathMeta"].(string)
+	if root == "" {
+		return nil
+	}
+	return cacheprobe.New(root)
+}

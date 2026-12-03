@@ -27,6 +27,7 @@ func setupPins(srv *control.Server, m Mount, deps Deps, spec Spec) (*pins.Servic
 	}
 	svc, err := pins.NewService(pins.Options{
 		Dir: spec.StateDir, FS: p.PinFS(), CapBytes: spec.CacheMaxSize, Log: deps.Log,
+		Probe: probeOf(m),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("pins: %w", err)
@@ -42,4 +43,12 @@ func setupPins(srv *control.Server, m Mount, deps Deps, spec Spec) (*pins.Servic
 	go func() { <-srv.Done(); cancel() }()
 	svc.Start(ctx)
 	return svc, nil
+}
+
+// probeOf returns the cache probe of a mount that has one, or nil.
+func probeOf(m Mount) pins.CacheProbe {
+	if p, ok := m.(interface{ PinProbe() pins.CacheProbe }); ok {
+		return p.PinProbe()
+	}
+	return nil
 }

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
 )
 
 var quietLog = slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -28,10 +30,14 @@ type fakeFS struct {
 	reads []string // "path:n" in order
 	err   error    // returned by ReadDir and Stat when set
 	hang  bool     // ReadDir blocks until ctx is cancelled
+
+	// The fake VFS cache, as seen by the pinner's CacheProbe: a full read
+	// makes a file Full, a one-byte read makes an uncached file Partial.
+	cache map[string]cacheprobe.Info
 }
 
 func newFakeFS(files map[string]int64) *fakeFS {
-	return &fakeFS{files: files, mtime: map[string]time.Time{}}
+	return &fakeFS{files: files, mtime: map[string]time.Time{}, cache: map[string]cacheprobe.Info{}}
 }
 
 func (f *fakeFS) isDir(p string) bool {
@@ -99,7 +105,43 @@ func (f *fakeFS) ReadFile(_ context.Context, p string, n int64) error {
 		return ErrNotExist
 	}
 	f.reads = append(f.reads, p+":"+itoa(n))
+	in := f.cache[p]
+	switch {
+	case n < 0:
+		in = cacheprobe.Info{State: cacheprobe.Full, Size: f.files[p], ATime: time.Now()}
+	case in.State != cacheprobe.Full:
+		in = cacheprobe.Info{State: cacheprobe.Partial, Size: f.files[p], ATime: time.Now()}
+	default:
+		in.ATime = time.Now()
+	}
+	f.cache[p] = in
 	return nil
+}
+
+// Lookup implements CacheProbe.
+func (f *fakeFS) Lookup(p string) cacheprobe.Info {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if in, ok := f.cache[p]; ok {
+		return in
+	}
+	return cacheprobe.Info{State: cacheprobe.None}
+}
+
+// evict removes a file from the fake cache, as LRU eviction does.
+func (f *fakeFS) evict(p string) {
+	f.mu.Lock()
+	delete(f.cache, p)
+	f.mu.Unlock()
+}
+
+// age makes the cached access time of p old.
+func (f *fakeFS) age(p string) {
+	f.mu.Lock()
+	in := f.cache[p]
+	in.ATime = time.Now().Add(-24 * time.Hour)
+	f.cache[p] = in
+	f.mu.Unlock()
 }
 
 func (f *fakeFS) readLog() []string {
@@ -125,6 +167,9 @@ func itoa(n int64) string {
 func newSvc(t *testing.T, fsys FS, capBytes int64, mod func(*Options)) *Service {
 	t.Helper()
 	opt := Options{FS: fsys, CapBytes: capBytes, Log: quietLog}
+	if p, ok := fsys.(CacheProbe); ok {
+		opt.Probe = p
+	}
 	if mod != nil {
 		mod(&opt)
 	}
