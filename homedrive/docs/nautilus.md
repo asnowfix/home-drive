@@ -45,13 +45,20 @@ install -m 0644 homedrive/nautilus/icons/*.svg "$icons/"
 ```
 
 Then make the extension find its modules: start Nautilus with
-`HOMEDRIVE_NAUTILUS_LIB=~/.local/share/homedrive/nautilus` (for example in
-`~/.config/environment.d/homedrive.conf`, then log in again), and run
+`HOMEDRIVE_NAUTILUS_LIB=${HOME}/.local/share/homedrive/nautilus` (for example
+in `~/.config/environment.d/homedrive.conf`, which does not expand `~`; then
+log in again), and run
 `nautilus -q`.
 
 Whether Nautilus (GTK 4) searches `~/.local/share/icons` for emblems is not
 verified (design A3). If an emblem is missing, copy the SVGs to
 `~/.icons/hicolor/scalable/emblems/` instead, or install the package.
+
+## Package dependency
+
+The package depends on `homedrive (>= 0.1.0)`. Design 6.10 asks for an exact
+version match; that needs a templated `dependencies` entry in goreleaser, which
+is not documented. Tighten it if the CI snapshot job shows the template expands.
 
 ## Limitations
 
@@ -93,8 +100,9 @@ land in #219 to #221.
       a crash, a hang or a GLib warning. If they do not, retry with
       `HOMEDRIVE_NAUTILUS_POST=timeout` and report it.
 - [ ] **Every emblem renders at list and grid size** (16 px and larger):
-      issue, conflict, upload, download, pinned, cached, offline. A missing
-      icon only logs a `g_warning`, so check each one by eye.
+      issue, conflict, upload, download, pinned, cached, offline. Upload
+      and download share a colour and differ only by arrow direction, so
+      check the direction. A missing icon only logs a `g_warning`, so check each one by eye.
 - [ ] **`notify-send` from inside Nautilus** shows a notification (trigger a
       pin refusal, see item 4).
 - [ ] **Idle behaviour on a 10,000-file folder.** `top` shows Nautilus idle

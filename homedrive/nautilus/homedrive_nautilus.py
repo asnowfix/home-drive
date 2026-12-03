@@ -18,8 +18,9 @@ HOMEDRIVE_NAUTILUS_DEBUG=1 (log paths), HOMEDRIVE_NAUTILUS_POST=timeout
 import os
 import sys
 
-for _d in (os.environ.get("HOMEDRIVE_NAUTILUS_LIB"), "/usr/share/homedrive/nautilus",
-           os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")):
+# Highest priority first; each insert(0) goes in front, so walk in reverse.
+for _d in reversed((os.environ.get("HOMEDRIVE_NAUTILUS_LIB"), "/usr/share/homedrive/nautilus",
+                    os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))):
     if _d and os.path.isdir(_d) and _d not in sys.path:
         sys.path.insert(0, _d)
 

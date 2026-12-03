@@ -1,0 +1,59 @@
+name: homedrive-package
+
+# Dry run of the release packaging: validates .goreleaser.yml and builds the
+# .deb files in snapshot mode. It never publishes and never creates or pushes
+# tags (snapshot mode needs no tag), so it is safe on pull requests.
+
+on:
+  pull_request:
+    paths:
+      - ".goreleaser.yml"
+      - "homedrive/nautilus/**"
+      - "homedrive/linux/**"
+      - ".github/workflows/homedrive-package.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: check
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --snapshot --clean --skip=publish
+
+      - name: Inspect the homedrive-nautilus packages
+        run: |
+          set -euo pipefail
+          ls -l dist/*.deb
+          for f in dist/homedrive-nautilus_*.deb; do
+            echo "=== ${f}"
+            dpkg-deb -I "${f}"
+            dpkg-deb -c "${f}"
+          done
+          # Nothing from lib/ may land in the nautilus-python directory.
+          for f in dist/homedrive-nautilus_*.deb; do
+            n=$(dpkg-deb -c "${f}" | grep -c '/usr/share/nautilus-python/extensions/.*\.py$')
+            test "${n}" -eq 1
+          done
+          # The homedrive package must not depend on or recommend python3-nautilus.
+          for f in dist/homedrive_*.deb; do
+            ! dpkg-deb -f "${f}" Depends Recommends | grep -q python3-nautilus
+          done
