@@ -39,14 +39,19 @@ type tickState struct {
 // Touch records client activity and starts the ticker if it is idle. #221
 // calls it on every /v1/status request: the ticker then runs for
 // ActivityWindow. A client that holds a long-poll needs no Touch.
-func (f *Feed) Touch() {
+//
+// When this call started the ticker from idle, Touch returns a channel that
+// is closed once the first step has run (the snapshot, if any, is then
+// published); the caller may wait on it, bounded. It returns nil when the
+// ticker was already running or the feed is not installed.
+func (f *Feed) Touch() <-chan struct{} {
 	if f == nil {
-		return
+		return nil
 	}
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lastTouch, f.touched = f.clock.Now(), true
-	f.startTickerLocked()
-	f.mu.Unlock()
+	return f.startTickerLocked()
 }
 
 // Queue returns the latest upload-queue snapshot. It is nil (empty) while
@@ -61,26 +66,20 @@ func (f *Feed) Queue() *Snapshot {
 
 // TransferOf answers the transfer and upload_retrying questions of #221 for
 // one mount-relative path, from the latest snapshot.
-func (f *Feed) TransferOf(path string) Transfer {
-	e, ok := f.Queue().Lookup(path)
-	switch {
-	case !ok:
-		return Transfer{}
-	case e.Uploading:
-		return Transfer{State: TransferUploading, Tries: e.Tries}
-	default:
-		return Transfer{State: TransferQueued, Tries: e.Tries, Retrying: e.Retrying()}
-	}
-}
+func (f *Feed) TransferOf(path string) Transfer { return f.Queue().TransferOf(path) }
 
 // startTickerLocked schedules the first tick now unless a chain is running
-// or the feed is not installed (nothing to read).
-func (f *Feed) startTickerLocked() {
+// or the feed is not installed (nothing to read). It returns the channel
+// closed after that first step, or nil when it started nothing.
+func (f *Feed) startTickerLocked() <-chan struct{} {
 	if f.tickRunning || f.src.Stats == nil {
-		return
+		return nil
 	}
 	f.tickRunning = true
+	f.firstStep = make(chan struct{})
+	first := f.firstStep
 	f.clock.AfterFunc(0, f.tick)
+	return first
 }
 
 // activeLocked: a waiter exists, or a status request came in recently.
@@ -102,9 +101,17 @@ func (f *Feed) tick() {
 	}
 	if stop {
 		f.tickRunning = false
-		f.snap.Store(nil)
+		dropped := f.snap.Swap(nil)
 		f.tk.nextSnap = time.Time{}
+		if f.firstStep != nil {
+			close(f.firstStep)
+			f.firstStep = nil
+		}
 		f.mu.Unlock()
+		if dropped.Len() > 0 {
+			// Clients show upload states from the dropped snapshot.
+			f.Emit("", KindSubtree)
+		}
 		return
 	}
 	f.mu.Unlock()
@@ -112,6 +119,10 @@ func (f *Feed) tick() {
 	f.step()
 
 	f.mu.Lock()
+	if f.firstStep != nil {
+		close(f.firstStep)
+		f.firstStep = nil
+	}
 	f.clock.AfterFunc(TickInterval, f.tick)
 	f.mu.Unlock()
 }
@@ -184,7 +195,11 @@ func (f *Feed) snapshotQueue(now time.Time) {
 // per streak of failures, and marks the queue source broken when rclone's
 // entry shape changed, which removes the upload feature tokens.
 func (f *Feed) queueFailed(err error) {
-	f.snap.Store(nil)
+	if f.snap.Swap(nil).Len() > 0 {
+		// Clients show upload states from the dropped snapshot; make them
+		// refetch instead of keeping stale ones.
+		f.Emit("", KindSubtree)
+	}
 	if errors.Is(err, ErrQueueShape) {
 		f.queueBroken.Store(true)
 	}

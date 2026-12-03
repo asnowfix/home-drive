@@ -113,3 +113,28 @@ func TestRun_ChangeFeedWiring(t *testing.T) {
 		t.Fatal("Run did not return while a long-poll was held")
 	}
 }
+
+// TestPinChangeHook_Kinds: a file change is an item record, a folder change
+// a subtree record.
+func TestPinChangeHook_Kinds(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		subtree bool
+		want    string
+	}{
+		{"File", "Docs/a.txt", false, "{1 Docs/a.txt item}"},
+		{"Folder", "Docs", true, "{1 Docs subtree}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fd := feed.New(feed.Options{})
+			pinChangeHook(fd)(tc.path, tc.subtree)
+			waitFor(t, "the record", func() bool { return fd.Seq() > 0 })
+			recs, _, err := fd.Poll(context.Background(), 0, 0)
+			if err != nil || len(recs) != 1 || fmt.Sprint(recs[0]) != tc.want {
+				t.Errorf("records = %v (%v), want %s", recs, err, tc.want)
+			}
+		})
+	}
+}

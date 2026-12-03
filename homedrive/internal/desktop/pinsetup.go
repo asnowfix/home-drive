@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/pins"
 )
 
@@ -17,10 +18,10 @@ type pinFSProvider interface {
 
 // setupPins builds the pin service for the mount, registers its endpoints on
 // srv and starts the pinner. It returns nil when the mount offers no VFS.
-// deps.PinsSetup, when set, sees the service before it starts, so the change
-// feed (#220) can set its hook and the status endpoint (#221) can keep the
-// read API.
-func setupPins(srv *control.Server, m Mount, deps Deps, spec Spec) (*pins.Service, error) {
+// The pin change hook feeds fd (a pin change is a feed event); deps.PinsSetup,
+// when set, sees the service after that and before it starts, and may replace
+// the hook.
+func setupPins(srv *control.Server, m Mount, deps Deps, spec Spec, fd *feed.Feed) (*pins.Service, error) {
 	p, ok := m.(pinFSProvider)
 	if !ok {
 		return nil, nil
@@ -35,6 +36,7 @@ func setupPins(srv *control.Server, m Mount, deps Deps, spec Spec) (*pins.Servic
 	if err := svc.RegisterHandlers(srv); err != nil {
 		return nil, fmt.Errorf("pins: %w", err)
 	}
+	svc.SetOnChange(pinChangeHook(fd))
 	if deps.PinsSetup != nil {
 		deps.PinsSetup(svc)
 	}

@@ -238,6 +238,58 @@ func TestTicker_SnapshotClearedWhenIdle(t *testing.T) {
 	}
 }
 
+// TestTicker_TouchFromIdle: a Touch that starts the ticker returns a signal
+// closed after the first step; a nil snapshot then gets its item records,
+// published after the seq a status response would have read.
+func TestTicker_TouchFromIdle(t *testing.T) {
+	r := newRig(t)
+	r.stats.set(func(s *control.CacheStats) { s.UploadsQueued = 1 })
+	r.queue.set([]QueueEntry{{Name: "a", Tries: 2}}, 0)
+	seq := r.f.Seq()
+	first := r.f.Touch()
+	if first == nil {
+		t.Fatal("Touch from idle must return the first-step signal")
+	}
+	select {
+	case <-first:
+		t.Fatal("the signal closed before the step ran")
+	default:
+	}
+	if r.f.Queue() != nil {
+		t.Fatal("setup: a snapshot before the first step")
+	}
+	r.clk.Advance(0)
+	select {
+	case <-first:
+	default:
+		t.Fatal("the signal must close after the first step")
+	}
+	if tr := r.f.TransferOf("a"); !tr.Retrying {
+		t.Errorf("TransferOf after the first step = %+v", tr)
+	}
+	if again := r.f.Touch(); again != nil {
+		t.Error("a Touch while the ticker runs must not return a signal")
+	}
+	r.clk.Advance(coalesceWindow)
+	if r.f.Seq() <= seq || fmt.Sprint(r.records()) != "[item:a]" {
+		t.Errorf("seq %d (was %d), records %v: want item:a after the response's seq", r.f.Seq(), seq, r.records())
+	}
+}
+
+// TestTicker_IdleDropEmitsSubtree: going idle drops a non-empty snapshot and
+// tells clients to refetch.
+func TestTicker_IdleDropEmitsSubtree(t *testing.T) {
+	r := newRig(t)
+	r.stats.set(func(s *control.CacheStats) { s.UploadsQueued = 1 })
+	r.queue.set([]QueueEntry{{Name: "a"}}, 0)
+	r.start(t)
+	r.clk.Advance(ActivityWindow + 2*TickInterval)
+	r.clk.Advance(coalesceWindow)
+	if got := fmt.Sprint(r.records()); got != "[item:a subtree:]" {
+		t.Errorf("records = %s, want [item:a subtree:]", got)
+	}
+}
+
 func TestTicker_BigQueueBacksOff(t *testing.T) {
 	r := newRig(t)
 	r.stats.set(func(s *control.CacheStats) { s.UploadsQueued = MaxQueueEntries + 5 })
@@ -309,6 +361,17 @@ func TestTicker_QueueErrorDropsSnapshot(t *testing.T) {
 			r.pass()
 			if r.queue.count() != calls+2 {
 				t.Error("the ticker must keep retrying the snapshot")
+			}
+			// Dropping a non-empty snapshot makes clients refetch, once: the
+			// later failures drop nothing.
+			n := 0
+			for _, rec := range r.records() {
+				if rec == "subtree:" {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("subtree records for the dropped snapshot = %d, want 1 (%v)", n, r.records())
 			}
 			// Recovery restores the snapshot and the tokens.
 			r.queue.mu.Lock()
