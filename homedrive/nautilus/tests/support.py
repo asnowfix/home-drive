@@ -60,9 +60,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _serve(self):
         n = int(self.headers.get("Content-Length") or 0)
-        body = json.loads(self.rfile.read(n)) if n else None
+        raw_in = self.rfile.read(n) if n else b""
+        body = json.loads(raw_in) if n else None
+        self.server.agent.sizes.append((self.path.split("?")[0], n))
         status, obj = self.server.agent.handle(self.command, self.path, body)
-        raw = json.dumps(obj).encode()
+        raw = obj.encode() if isinstance(obj, str) else json.dumps(obj).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
@@ -91,6 +93,8 @@ class FakeAgent:
         self.pin_delay = 0
         self.changes = []            # queued /v1/changes replies
         self.requests = []
+        self.sizes = []              # (route, request body bytes as received)
+        self.plain_errors = False    # answer 413 with a text/plain body
         self.lock = threading.Lock()
         self.release = threading.Event()
         self.server = _Server(self.sock, _Handler)
@@ -120,7 +124,7 @@ class FakeAgent:
             if self.status_delay:
                 self.release.wait(self.status_delay)
             if len(body["paths"]) > self.max_paths:
-                return 413, {"error": "too big", "code": "batch_too_large"}
+                return 413, ("too big" if self.plain_errors else {"error": "too big", "code": "batch_too_large"})
             return 200, {"epoch": "e1", "seq": 10, "items": [
                 self.items.get(p, {"path": p, "pin": None, "cache": "none"}) for p in body["paths"]]}
         if route in ("/v1/pin", "/v1/unpin"):

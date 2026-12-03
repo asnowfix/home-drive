@@ -10,91 +10,25 @@ callback. The step methods (`connect_step`, `status_step`, `watch_step`,
 import collections
 import json
 import queue
-import shutil
-import subprocess
 import threading
 import time
 import urllib.parse
-from xml.sax.saxutils import escape
 
 import hd_base as base
 import hd_model as mdl
 from hd_base import AgentClient, AgentError
+from hd_post import Notifier, Poster, refusal_text, run_safely  # noqa: F401
 
 _BODY_OVERHEAD = len('{"paths":[]}')
 
 
-class Poster:
-    """Delivers callbacks to the GLib main loop. Mode "idle" uses
-    GLib.idle_add from the worker thread (safety unverified, research A6);
-    mode "timeout" is the documented fallback: workers append to a deque and
-    a main-loop GLib.timeout_add drains it. Select with
-    HOMEDRIVE_NAUTILUS_POST=timeout."""
-
-    def __init__(self, glib, mode="idle", interval_ms=100):
-        self.glib, self.mode, self.interval_ms = glib, mode, interval_ms
-        self._pending = collections.deque()
-
-    def start(self):
-        """Call on the main thread (timeout mode installs the drain)."""
-        if self.mode == "timeout":
-            self.glib.timeout_add(self.interval_ms, self._tick)
-
-    def post(self, fn):
-        if self.mode == "timeout":
-            self._pending.append(fn)
-        else:
-            self.glib.idle_add(self._once, fn)
-
-    @staticmethod
-    def _once(fn):
-        _run(fn)
-        return False
-
-    def _tick(self):
-        while self._pending:
-            _run(self._pending.popleft())
-        return True
+def _int_or(value, default):
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
-def _run(fn, *args):
-    try:
-        fn(*args)
-    except Exception:  # a broken callback must not kill the main loop
-        base.LOG.exception("homedrive-nautilus: callback failed")
-
-
-class Notifier:
-    """notify-send through an argument list; reaped with poll()."""
-
-    def __init__(self, which=shutil.which, popen=subprocess.Popen):
-        self.which, self.popen, self.procs = which, popen, []
-
-    def reap(self):
-        self.procs = [p for p in self.procs if p.poll() is None]
-
-    def notify(self, title, body):
-        self.reap()
-        exe = self.which("notify-send")
-        if exe is None or len(self.procs) >= base.NOTIFY_MAX_PROCS:
-            base.LOG.warning("homedrive-nautilus: notification dropped")
-            return
-        try:
-            self.procs.append(self.popen(
-                [exe, "-a", "HomeDrive", "--", title, escape(body)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-        except OSError:
-            base.LOG.warning("homedrive-nautilus: notify-send failed to start")
-
-
-def refusal_text(kind, status, body):
-    """Human text for a refused pin or unpin (409/404/503/...)."""
-    body = body if isinstance(body, dict) else {}
-    verb = "Not pinned" if kind == "pin" else "Not unpinned"
-    if body.get("code") == "pinned_by_ancestor" and body.get("ancestor"):
-        return '%s: pinned via "%s"' % (verb, body["ancestor"])
-    why = body.get("error") or body.get("code") or "the agent answered %s" % status
-    return "%s: %s" % (verb, why)
+def _features(doc):
+    f = doc.get("features")
+    return frozenset(x for x in f if isinstance(x, str)) if isinstance(f, list) else frozenset()
 
 
 class Engine:
@@ -110,6 +44,7 @@ class Engine:
         self._plock = threading.Lock()
         self._pending = False
         self.stop_evt, self.conn_evt = threading.Event(), threading.Event()
+        self.reconnect_evt = threading.Event()   # wakes a backed-off watcher
         self.actions = queue.Queue()
         self.connected = False        # guarded by cond
         self.mount_dirty = False      # guarded by cond
@@ -135,7 +70,7 @@ class Engine:
                 fn, args = self.results.popleft()
             except IndexError:
                 break
-            _run(fn, *args)
+            run_safely(fn, *args)
         with self._plock:
             again = bool(self.results)
             self._pending = again
@@ -179,6 +114,7 @@ class Engine:
     def stop(self):
         self.stop_evt.set()
         self.conn_evt.set()
+        self.reconnect_evt.set()
         self.actions.put(None)
         with self.cond:
             self.cond.notify_all()
@@ -195,7 +131,7 @@ class Engine:
 
     def _on_connected(self, doc):
         self.model.mount = doc
-        self.model.features = frozenset(f for f in doc.get("features", ()) if isinstance(f, str))
+        self.model.features = _features(doc)
         self.model.status = "up"
         for p in list(self.model.live):
             self.request(p)
@@ -216,13 +152,22 @@ class Engine:
     def _status_loop(self):
         delay = 1
         while not self.stop_evt.is_set():
-            if self.connected:
-                self.status_step()
-            elif self.connect_step():
-                delay = 1
-            else:   # back off 1, 2, 4 ... 30 s, re-reading the discovery file each time
-                self.stop_evt.wait(delay)
-                delay = min(delay * 2, base.BACKOFF_MAX)
+            try:
+                if self.connected:
+                    self.status_step()
+                elif self.connect_step():
+                    delay = 1
+                else:   # back off 1, 2, 4 ... 30 s, re-reading the discovery file each time
+                    self.stop_evt.wait(delay)
+                    delay = min(delay * 2, base.BACKOFF_MAX)
+            except Exception:
+                self._worker_failed("status")
+
+    def _worker_failed(self, name):
+        """A step raised (for example on a malformed reply): log it and carry
+        on, so one bad reply never ends a worker for good."""
+        base.LOG.exception("homedrive-nautilus: %s worker step failed", name)
+        self.stop_evt.wait(1)
 
     def connect_step(self):
         """One reconnect attempt: re-read the discovery file, GET /v1/mount.
@@ -249,8 +194,9 @@ class Engine:
         if doc.get("api") != base.API:
             self._main(self._set_status, "unsupported")
             return False
-        self.socket_path, self.epoch, self.since = disc.socket_path, doc.get("epoch"), doc.get("seq", 0)
-        self._timeouts, self._max_batch = 0, base.BATCH_PATHS
+        self.socket_path, self.epoch, self.since = disc.socket_path, doc.get("epoch"), _int_or(doc.get("seq"), 0)
+        self._timeouts, self._max_batch, self._wfail = 0, base.BATCH_PATHS, 0
+        self.reconnect_evt.set()
         self.gen += 1
         with self.cond:
             self.connected = True
@@ -348,19 +294,23 @@ class Engine:
                 self.dirty.discard(path)
                 self.request(path)
         self.inflight.difference_update(paths[len(items):])
+        self.dirty.difference_update(paths[len(items):])
 
     def _apply_mount(self, doc):
         if doc.get("api") != base.API:
             self._set_status("unsupported")
             return
         self.model.mount = doc
-        self.model.features = frozenset(f for f in doc.get("features", ()) if isinstance(f, str))
+        self.model.features = _features(doc)
         self.invalidate([""] if "" in self.model.live else [])
 
     # --------------------------------------------------------- change watcher
     def _watch_loop(self):
         while not self.stop_evt.is_set():
-            self.watch_step()
+            try:
+                self.watch_step()
+            except Exception:
+                self._worker_failed("watcher")
 
     def watch_step(self):
         if not self.connected:
@@ -382,7 +332,9 @@ class Engine:
             return
         if code != 200 or not isinstance(doc, dict):
             self._wfail += 1
-            self.stop_evt.wait(min(2 ** (self._wfail - 1), base.BACKOFF_MAX))
+            self._set_mount_dirty()   # let the status connection decide agent_down
+            self.reconnect_evt.clear()
+            self.reconnect_evt.wait(min(2 ** (self._wfail - 1), base.BACKOFF_MAX))
             return
         self._wfail = 0
         self._apply_changes(doc)
@@ -390,13 +342,13 @@ class Engine:
     def _apply_changes(self, doc):
         if doc.get("resync"):
             self.epoch = doc.get("epoch", self.epoch)
-            self.since = doc.get("seq", self.since)
+            self.since = _int_or(doc.get("seq"), self.since)
             self._main(self._refetch, "resync")
             self._set_mount_dirty()
             return
-        recs = [r for r in doc.get("changes", ()) if isinstance(r, dict)]
-        top = max([self.since, doc.get("seq", 0) if isinstance(doc.get("seq"), int) else 0]
-                  + [r["seq"] for r in recs if isinstance(r.get("seq"), int)])
+        changes = doc.get("changes")
+        recs = [r for r in changes if isinstance(r, dict)] if isinstance(changes, list) else []
+        top = max([self.since, _int_or(doc.get("seq"), 0)] + [_int_or(r.get("seq"), 0) for r in recs])
         self.since = top
         for r in recs:
             self._main(self._on_record, r.get("kind"), r.get("path"))
@@ -453,7 +405,10 @@ class Engine:
     # --------------------------------------------------------- action worker
     def _action_loop(self):
         while not self.stop_evt.is_set():
-            self.action_step()
+            try:
+                self.action_step()
+            except Exception:
+                self._worker_failed("action")
 
     def action_step(self):
         self.notifier.reap()
@@ -490,6 +445,8 @@ class Engine:
     def _action_done(self, paths, body):
         if isinstance(body, dict) and isinstance(self.model.mount, dict) and \
                 isinstance(body.get("pinned_bytes"), int):
-            self.model.mount.setdefault("cache", {})["pinned_bytes"] = body["pinned_bytes"]
+            if not isinstance(self.model.mount.get("cache"), dict):
+                self.model.mount["cache"] = {}
+            self.model.mount["cache"]["pinned_bytes"] = body["pinned_bytes"]
         for p in paths:
             self._item_changed(p)

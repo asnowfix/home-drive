@@ -77,8 +77,29 @@ class DiscoveryTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(self.doc(**kw))
 
-    def test_one_bad_alias_keeps_the_other(self):
-        self.assertEqual(self.doc(mount_point_resolved="/").mounts, (MOUNT,))
+    def test_too_broad_alias_rejects_the_whole_file(self):
+        home = os.path.normpath(os.path.expanduser("~"))
+        for name, kw in (("resolved is /", {"mount_point_resolved": "/"}),
+                         ("resolved is home", {"mount_point_resolved": home}),
+                         ("resolved is ancestor of home", {"mount_point_resolved": os.path.dirname(home)}),
+                         ("mount is ancestor of home", {"mount_point": os.path.dirname(home)}),
+                         ("mount is /", {"mount_point": "/"})):
+            with self.subTest(name):
+                self.assertIsNone(self.doc(**kw))
+
+    def test_unusable_resolved_alias_is_ignored(self):
+        for bad in (None, 3, "relative"):
+            with self.subTest(bad):
+                self.assertEqual(self.doc(mount_point_resolved=bad).mounts, (MOUNT,))
+
+    def test_home_reached_through_a_symlink_is_rejected(self):
+        real = os.path.join(self.dir, "real-home")
+        link = os.path.join(self.dir, "link-home")
+        os.mkdir(real)
+        os.symlink(real, link)
+        with mock.patch.dict(os.environ, {"HOME": link}):
+            self.assertIsNone(self.doc(mount_point=MOUNT, mount_point_resolved=real))
+            self.assertIsNone(self.doc(mount_point=real, mount_point_resolved=MOUNT))
 
     def test_missing_and_malformed(self):
         self.assertIsNone(base.load_discovery(self.dir))

@@ -125,13 +125,138 @@ class ChangesTest(EngineCase):
 
     def test_watcher_error_backs_off_without_marking_down(self):
         waits = []
-        self.e.stop_evt = mock.Mock(wait=lambda d=None: waits.append(d))
+        self.e.reconnect_evt = mock.Mock(wait=lambda d=None: waits.append(d))
         self.e._wclient = mock.Mock(socket_path=self.e.socket_path,
                                     request=mock.Mock(side_effect=base.AgentError("timeout")))
         for _ in range(3):
             self.e.watch_step()
         self.assertEqual(waits, [1, 2, 4])
         self.assertEqual(self.m.status, "up")
+        self.assertTrue(self.e.mount_dirty)   # the status connection will probe /v1/mount
+
+    def test_reconnect_resets_the_watcher_backoff_and_wakes_it(self):
+        self.e._wfail = 5
+        self.e.reconnect_evt.clear()
+        self.e._go_down()
+        self.h.pump()
+        self.assertTrue(self.h.connect())
+        self.assertEqual(self.e._wfail, 0)
+        self.assertTrue(self.e.reconnect_evt.is_set())
+
+    def test_agent_death_while_idle_is_noticed_through_the_watcher(self):
+        self.e.watch_step()                  # opens the watcher connection
+        self.e._wclient.close()
+        self.e._sclient.close()
+        self.agent.server.shutdown()
+        self.agent.server.server_close()
+        self.e.reconnect_evt = mock.Mock()
+        self.e.watch_step()                  # fails: asks the status worker to probe
+        self.assertTrue(self.e.mount_dirty)
+        self.h.fetch()                       # GET /v1/mount is refused
+        self.assertEqual(self.m.status, "down")
+        self.assertEqual(self.m.root_emblems(), ("homedrive-offline",))
+
+
+class MalformedReplyTest(EngineCase):
+    def setUp(self):
+        super().setUp()
+        self.up()
+
+    def changes(self, **kw):
+        reply = {"epoch": "e1", "seq": None, "resync": False, "changes": []}
+        reply.update(kw)
+        self.agent.changes.append(reply)
+        self.e.watch_step()
+        self.h.pump()
+
+    def test_bad_seq_and_changes_values_are_ignored(self):
+        for name, kw in (("null seq", {"seq": None}), ("string seq", {"seq": "12"}),
+                         ("bool seq", {"seq": True}), ("null changes", {"changes": None}),
+                         ("dict changes", {"changes": {"a": 1}}),
+                         ("string record seq", {"changes": [{"seq": "x", "path": "a", "kind": "item"}]}),
+                         ("resync with bad seq", {"resync": True, "seq": "x", "changes": None})):
+            with self.subTest(name):
+                self.changes(**kw)
+                self.assertIsInstance(self.e.since, int)
+                self.assertEqual(self.e.since, 10)
+        self.e.watch_step()                   # the next poll URL is still well formed
+        self.assertIn("since=10&", self.agent.calls("/v1/changes")[-1][1])
+
+    def test_null_features_and_drive(self):
+        self.agent.mount = support.mount_doc(features=None, drive=None, cache=None)
+        h = Harness(self.agent)
+        self.addCleanup(h.close)
+        self.assertTrue(h.connect())
+        self.assertEqual(h.model.features, frozenset())
+        self.assertEqual(h.model.root_emblems(), ())
+        h.engine._apply_mount(support.mount_doc(features=None, drive=None))
+        h.engine._action_done(["a"], {"pinned_bytes": 5})
+        self.assertEqual(h.model.features, frozenset())
+        self.assertEqual(h.model.mount["cache"]["pinned_bytes"], 5)
+
+    def test_null_seq_in_the_mount_document_starts_the_cursor_at_zero(self):
+        self.agent.mount = support.mount_doc(seq=None)
+        h = Harness(self.agent)
+        self.addCleanup(h.close)
+        self.assertTrue(h.connect())
+        self.assertEqual(h.engine.since, 0)
+
+    def test_a_step_that_raises_does_not_end_its_worker(self):
+        for name, step, loop in (("status", "status_step", "_status_loop"),
+                                 ("watcher", "watch_step", "_watch_loop"),
+                                 ("action", "action_step", "_action_loop")):
+            with self.subTest(name):
+                calls = []
+                e = self.e
+                e.connected = True
+                e.stop_evt = mock.Mock(is_set=lambda: len(calls) >= 2, wait=lambda d=None: None)
+
+                def boom():
+                    calls.append(1)
+                    raise ValueError("malformed")
+
+                with mock.patch.object(e, step, boom), self.assertLogs(base.LOG, "ERROR"):
+                    getattr(e, loop)()
+                self.assertEqual(len(calls), 2)
+
+    def test_plain_text_413_still_halves_the_batch(self):
+        self.agent.max_paths = 2
+        self.agent.plain_errors = True
+        for i in range(4):
+            self.e.request("f%d" % i)
+        while self.e.queue:
+            self.h.fetch()
+        self.assertEqual(len(self.m.states), 4)
+        self.assertEqual([len(r[2]["paths"]) for r in self.agent.calls("/v1/status")][:2], [4, 2])
+
+    def test_non_json_bodies(self):
+        cases = [("503 text", 503, b"unavailable", (503, None)), ("500 empty", 500, b"", (500, None))]
+        for name, status, raw, want in cases:
+            with self.subTest(name):
+                client = base.AgentClient(self.agent.sock)
+                self.addCleanup(client.close)
+                with mock.patch.object(self.agent, "handle", lambda m, p, b: (status, raw.decode())):
+                    self.assertEqual(client.request("GET", "/v1/mount"), want)
+        client = base.AgentClient(self.agent.sock)
+        self.addCleanup(client.close)
+        with mock.patch.object(self.agent, "handle", lambda m, p, b: (200, "not json")):
+            with self.assertRaises(base.AgentError) as cm:
+                client.request("GET", "/v1/mount")
+        self.assertEqual(cm.exception.kind, "bad")
+
+    def test_a_503_mount_reply_is_connecting_not_down(self):
+        with mock.patch.object(self.agent, "handle", lambda m, p, b: (503, "starting")):
+            h = Harness(self.agent)
+            self.addCleanup(h.close)
+            self.assertFalse(h.connect())
+        self.assertEqual(h.model.status, "connecting")
+
+    def test_paths_beyond_a_short_items_list_leave_dirty_and_inflight(self):
+        self.e.request("a")
+        self.e.request("b")
+        self.e.dirty.add("b")
+        self.e._apply_status(["a", "b"], [{"path": "a"}])
+        self.assertEqual((self.e.inflight, self.e.dirty), (set(), set()))
 
     def test_response_from_an_old_connection_is_discarded(self):
         class Stale:

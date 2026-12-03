@@ -91,9 +91,9 @@ class BatchTest(EngineCase):
         self.drain_all()
         calls = self.agent.calls("/v1/status")
         self.assertGreater(len(calls), 1)
-        for _, _, body in calls:
-            self.assertLessEqual(len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()),
-                                 base.BATCH_BYTES)
+        received = [n for route, n in self.agent.sizes if route == "/v1/status"]
+        self.assertEqual(len(received), len(calls))
+        self.assertTrue(all(0 < n <= base.BATCH_BYTES for n in received), received)
         self.assertEqual(sum(self.sizes()), 300)
 
     def test_one_more_path_than_fits_goes_to_the_next_batch(self):

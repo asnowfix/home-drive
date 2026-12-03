@@ -67,13 +67,15 @@ class Discovery:
         self.socket_path, self.mounts, self.api = socket_path, mounts, api
 
 
-def _clean_mount(value, home):
+def _clean_mount(value):
     if not isinstance(value, str) or not value.startswith("/"):
         return None
-    value = posixpath.normpath(value)
-    if value in ("/", "//") or value == home:
-        return None
-    return value
+    return posixpath.normpath(value)
+
+
+def _too_broad(mount, homes):
+    """"/", $HOME, or any ancestor of $HOME would put the whole home in scope."""
+    return mount in ("/", "//") or any(h == mount or h.startswith(mount + "/") for h in homes)
 
 
 def load_discovery(rdir):
@@ -85,13 +87,16 @@ def load_discovery(rdir):
         if not isinstance(sock, str) or not sock.startswith("/"):
             return None
         home = posixpath.normpath(os.path.expanduser("~"))
+        homes = {home, posixpath.normpath(os.path.realpath(home))}
         mounts = []
         for key in ("mount_point", "mount_point_resolved"):
-            m = _clean_mount(doc.get(key), home)
+            m = _clean_mount(doc.get(key))
+            if m and _too_broad(m, homes):
+                return None   # design 6.2: the whole file is ignored, aliases included
+            if m is None and key == "mount_point":
+                return None
             if m and m not in mounts:
                 mounts.append(m)
-        if not mounts:
-            return None
         return Discovery(sock, tuple(mounts), str(doc.get("api", "")))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -199,7 +204,7 @@ class AgentClient:
 
     def request(self, method, path, body=None, timeout=STATUS_TIMEOUT):
         """Return (status, decoded JSON or None). Raises AgentError."""
-        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        data = None if body is None else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers = {"Content-Type": "application/json"} if data is not None else {}
         try:
             if self._conn is None:
@@ -219,5 +224,7 @@ class AgentClient:
         try:
             return resp.status, (json.loads(raw) if raw else None)
         except ValueError:
-            self.close()
-            raise AgentError("bad")
+            if resp.status == 200:
+                self.close()
+                raise AgentError("bad")
+            return resp.status, None   # keep the status of a non-JSON error body

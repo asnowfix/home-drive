@@ -4,6 +4,7 @@ import json
 import os
 import posixpath
 import socket
+import subprocess
 import unittest
 from unittest import mock
 
@@ -433,6 +434,19 @@ class MenuTest(unittest.TestCase):
         self.assertEqual(ext.build_menu(nautilus, []), [])
 
 
+class MenuActionTest(unittest.TestCase):
+    def test_a_failing_menu_callback_does_not_escape_into_nautilus(self):
+        nautilus = mock.Mock()
+
+        def boom():
+            raise RuntimeError("x")
+
+        ext.build_menu(nautilus, [("A", True, boom)])
+        handler = nautilus.MenuItem.return_value.connect.call_args[0][1]
+        with self.assertLogs(base.LOG, "ERROR"):
+            handler(object())
+
+
 class NoIOGuardTest(unittest.TestCase):
     """Every provider method runs while sockets, open() and the stat family
     raise: the providers answer from the model and never do I/O (6.3)."""
@@ -453,7 +467,7 @@ class NoIOGuardTest(unittest.TestCase):
 
         with mock.patch.object(socket, "socket", boom), mock.patch.object(builtins, "open", boom), \
                 mock.patch.object(os, "stat", boom), mock.patch.object(os, "lstat", boom), \
-                mock.patch.object(os.path, "realpath", boom):
+                mock.patch.object(os.path, "realpath", boom), mock.patch.object(subprocess, "Popen", boom):
             for f in files + extras:
                 r.logic.update_file_info(f)
             ext.build_menu(nautilus, r.logic.file_entries(files[:2]))

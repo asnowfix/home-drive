@@ -175,7 +175,8 @@ class Model:
 
     def root_emblems(self):
         """The mount root entry: only the mount-level emblem (6.4)."""
-        reach = (self.mount or {}).get("drive", {}) if isinstance(self.mount, dict) else {}
+        reach = (self.mount.get("drive") if isinstance(self.mount, dict) else None) or {}
+        reach = reach if isinstance(reach, dict) else {}
         if self.status == "down" or (self.status == "up" and reach.get("reachable") is False
                                       and "drive_reachable" in self.features):
             return (EM_OFFLINE,)

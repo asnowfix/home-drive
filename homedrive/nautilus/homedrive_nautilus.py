@@ -164,6 +164,13 @@ class Logic:
         return out
 
 
+def _safely(fn):
+    try:
+        fn()
+    except Exception:
+        base.LOG.exception("homedrive-nautilus: menu action failed")
+
+
 def build_menu(nautilus, entries):
     """Entries -> [one HomeDrive submenu item]. `nautilus` is the gi module."""
     if not entries:
@@ -174,7 +181,7 @@ def build_menu(nautilus, entries):
     for i, (label, sensitive, callback) in enumerate(entries):
         item = nautilus.MenuItem(name="HomeDrive::Item%d" % i, label=label, sensitive=sensitive)
         if callback is not None:
-            item.connect("activate", lambda _item, cb=callback: cb())
+            item.connect("activate", lambda _item, cb=callback: _safely(cb))
         sub.append_item(item)
     return [top]
 
@@ -215,10 +222,18 @@ if Nautilus is not None:
                 base.LOG.exception("homedrive-nautilus: update_file_info failed")
 
         def get_file_items(self, files):
-            return build_menu(Nautilus, self._logic.file_entries(files))
+            try:
+                return build_menu(Nautilus, self._logic.file_entries(files))
+            except Exception:
+                base.LOG.exception("homedrive-nautilus: get_file_items failed")
+                return []
 
         def get_background_items(self, current_folder):
-            return build_menu(Nautilus, self._logic.background_entries(current_folder))
+            try:
+                return build_menu(Nautilus, self._logic.background_entries(current_folder))
+            except Exception:
+                base.LOG.exception("homedrive-nautilus: get_background_items failed")
+                return []
 
         def get_columns(self):
             return (Nautilus.Column(name="HomeDrive::Status", attribute=base.COLUMN,
