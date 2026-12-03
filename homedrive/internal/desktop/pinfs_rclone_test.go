@@ -68,9 +68,8 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 }
 
 // TestVFSPinFS shares one VFS between its subtests: rclone's global options
-// are initialised once per process in practice, and re-initialising them
-// while a first VFS is still shutting down is a data race inside rclone
-// (so this test does not support -count > 1 under -race).
+// are initialised once per process (prepareRclone), and the subtests need
+// the same cache directory.
 func TestVFSPinFS_RealVFS(t *testing.T) {
 	v, cacheDir, _ := pinVFS(t)
 	t.Run("operations", func(t *testing.T) { vfsPinFSOperations(t, v) })
