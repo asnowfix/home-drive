@@ -48,8 +48,7 @@ Non-goals (each would have been nice):
 - **Desktop mode.** D1's `homedrive mount` mounts rclone `vfs` (`CacheModeFull`) through
   `cmd/mount2`. It starts no HTTP server (`internal/desktop/run.go`); desktop-mode.md §8.1 and
   §8.6 plan one on `127.0.0.1:6091`.
-- **Configurable paths.** `mount_point` defaults to `~/GoogleDrive`; #213 changes it to
-  `~/HomeDrive`. `runtime_dir` defaults to `$XDG_RUNTIME_DIR/home-drive`, with fallback
+- **Configurable paths.** `mount_point` defaults to `~/HomeDrive` (#213). `runtime_dir` defaults to `$XDG_RUNTIME_DIR/home-drive`, with fallback
   `<state dir>/run`. Both can be overridden. `MkdirAll(runtime_dir, 0700)` leaves an existing
   directory's mode as it is.
 - **NAS-mode server.** It binds `127.0.0.1:6090` and checks a Bearer token only when `auth_token`

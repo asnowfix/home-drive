@@ -32,7 +32,7 @@ Source labels:
 - `apt-cache policy python3-nautilus`: `Installed: (none)`, `Candidate: 4.1.0-1build1` (VERIFIED). `gir1.2-nautilus-4.1` is not installed; its candidate is `1:50.2.2-0ubuntu0.2`. `libnautilus-extension4` is installed at `1:50.2.2-0ubuntu0.2`. Nothing was installed.
 - `libnotify-bin` 0.8.8-1 is installed; `command -v notify-send` gives `/usr/bin/notify-send` (VERIFIED).
 - `gsettings get org.gnome.desktop.interface icon-theme` gives `'Yaru-prussiangreen'` (VERIFIED). Its `index.theme` has `Inherits=Yaru,Humanity,hicolor` (VERIFIED).
-- No homedrive process, unit or directory (`~/gdrive`, `~/GoogleDrive`, `~/HomeDrive`) was touched. `pgrep -a nautilus` returned nothing at check time.
+- No homedrive process, unit or directory (`~/gdrive`, `~/HomeDrive`) was touched. `pgrep -a nautilus` returned nothing at check time.
 
 ---
 

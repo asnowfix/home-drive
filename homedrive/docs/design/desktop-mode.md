@@ -614,7 +614,7 @@ extension (Python, GObject). Not proposed for the first phases.
 | Config | `~/.config/homedrive/config.yaml` | `~/.config/homedrive/desktop.yaml` |
 | State | NAS state dir | `$XDG_STATE_HOME/home-drive/` |
 | Cache | none | `$XDG_CACHE_HOME/home-drive/` (section 8.3) |
-| Local path | `local_root` (`~/gdrive`) | mount point, e.g. `~/GoogleDrive` |
+| Local path | `local_root` (`~/gdrive`) | mount point, e.g. `~/HomeDrive` |
 | HTTP | 6090 | 6091 |
 | MQTT | `homedrive/<host>/<user>/` | `homedrive/<host>/<user>/desktop/` |
 
@@ -715,7 +715,7 @@ Answered on 2026-11-15 (second round):
   that are free on both the cache and Drive (as fixed for NAS mode in #151),
   and only declare a conflict when both sides changed since the journal
   fingerprint.
-- **Defaults:** mount point `~/GoogleDrive`, 5 GiB minimum free space.
+- **Defaults:** mount point `~/HomeDrive`, 5 GiB minimum free space.
 
 Answered on 2026-11-21:
 
