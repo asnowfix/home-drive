@@ -33,6 +33,13 @@ jobs:
           version: '~> v2'
           args: check
 
+      # Same reason as homedrive-release.yml: goreleaser rejects the
+      # "homedrive/" tag prefix. Use a local, unpushed, lightweight tag.
+      - name: Local shadow tag
+        run: |
+          git tag v0.0.0-ci "${GITHUB_SHA}"
+          echo "GORELEASER_CURRENT_TAG=v0.0.0-ci" >> "$GITHUB_ENV"
+
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
