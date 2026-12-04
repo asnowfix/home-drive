@@ -8,32 +8,30 @@ from xml.sax.saxutils import escape
 import hd_base as base
 
 
-class Poster:
-    """Delivers callbacks to the GLib main loop. Mode "idle" uses
-    GLib.idle_add from the worker thread (safety unverified, research A6);
-    mode "timeout" is the documented fallback: workers append to a deque and
-    a main-loop GLib.timeout_add drains it. Select with
-    HOMEDRIVE_NAUTILUS_POST=timeout."""
+# POST_INTERVAL_MS is the period of the main-loop drain. Inside Nautilus the
+# main thread holds the GIL while it idles in C, so the worker threads only
+# run while Python code runs on the main thread: this tick is what lets them
+# take the GIL (#236). GLib.idle_add from a worker was tried first and left
+# the workers stalled until Nautilus next called into the extension.
+POST_INTERVAL_MS = 250
 
-    def __init__(self, glib, mode="idle", interval_ms=100):
-        self.glib, self.mode, self.interval_ms = glib, mode, interval_ms
+
+class Poster:
+    """Delivers callbacks to the GLib main loop: workers append to a deque
+    and a main-loop GLib.timeout_add drains it every POST_INTERVAL_MS. The
+    tick runs for as long as Nautilus runs, even with nothing to deliver,
+    because it also gives the worker threads their turn at the GIL."""
+
+    def __init__(self, glib, interval_ms=POST_INTERVAL_MS):
+        self.glib, self.interval_ms = glib, interval_ms
         self._pending = collections.deque()
 
     def start(self):
-        """Call on the main thread (timeout mode installs the drain)."""
-        if self.mode == "timeout":
-            self.glib.timeout_add(self.interval_ms, self._tick)
+        """Call on the main thread: installs the drain."""
+        self.glib.timeout_add(self.interval_ms, self._tick)
 
     def post(self, fn):
-        if self.mode == "timeout":
-            self._pending.append(fn)
-        else:
-            self.glib.idle_add(self._once, fn)
-
-    @staticmethod
-    def _once(fn):
-        run_safely(fn)
-        return False
+        self._pending.append(fn)
 
     def _tick(self):
         while self._pending:

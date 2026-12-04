@@ -109,7 +109,7 @@ Nautilus process (GTK main loop)                   homedrive mount (desktop mode
     | dict lookups only, never I/O                     unix socket <runtime_dir>/control.sock
     v                                                   |-- GET  /v1/mount   <- Stats, quota cache, pinner, GuardFs
   Model (states, live, copies)                          |-- POST /v1/status  <- PinSet, QueueSnapshot, CacheProbe, IssueTable
-    ^ GLib.idle_add      | queue.Queue                  |-- POST /v1/pin, /v1/unpin -> pinner (D5)
+    ^ GLib.timeout_add   | queue.Queue                  |-- POST /v1/pin, /v1/unpin -> pinner (D5)
   status worker  --- batched status ------------------>|
   action worker  --- pin / unpin --------------------->|
   change watcher --- long-poll ----------------------->'-- GET  /v1/changes <- ChangeRing
@@ -251,9 +251,10 @@ Limits:
 
 - Paths are enqueued only while connected. The queue is capped at **5,000**, dropping the oldest.
   A dropped path also leaves `inflight`, so a later `update_file_info` re-enqueues it.
-- Results return through `GLib.idle_add`. Whether that is safe from a worker thread is UNKNOWN
-  (research A6, item 9; *to verify*). The fallback is a main-loop `GLib.timeout_add` that drains a
-  result queue.
+- Results return through a main-loop `GLib.timeout_add` that drains a result queue every 250 ms.
+  Verified on Nautilus 50.2.2 (#236): the main thread holds the GIL while it idles in C, so
+  `GLib.idle_add` from a worker (research A6) left the workers stalled; the timer tick is what
+  gives them the GIL.
 - Each callback applies at most 200 results, and invalidates only files whose displayed state
   changed.
 
@@ -283,7 +284,7 @@ An item shows at most two emblems, one per group:
 | | uploading or waiting to upload | `homedrive-upload` | "Uploading" / "Waiting to upload" |
 | | waiting to download (pinner queue) | `homedrive-download` | "Waiting to download" |
 | Residency | pinned (self or inherited) | `homedrive-pinned` | "Pinned" / "Pinned (via folder)" |
-| | fully cached | `homedrive-cached` | "Available offline" |
+| | fully cached | `homedrive-cached` (blue check box, #238) | "Available offline" |
 | | partly / not cached / unknown | none | "Partly cached" / "Online only" / "" |
 | Mount root entry only | agent down or Drive unreachable | `homedrive-offline` | none |
 
@@ -711,7 +712,7 @@ and waiter counters. The MQTT entities stay D5's (desktop-mode.md §8.6).
 
 1. Confirm A0: a file in a FUSE mount under `$HOME` has the `file` scheme and its path under the
    mount.
-2. Check that `GLib.idle_add` works from a worker thread.
+2. Check that `GLib.idle_add` works from a worker thread. **Done 2026-12-04: it does not** (workers starve on the GIL inside Nautilus); the extension uses the timer drain (#236).
 3. Check weak references to `NautilusFileInfo`.
 
 **No-I/O guard.** A Python test runs every provider method on fake `NautilusFileInfo` objects while

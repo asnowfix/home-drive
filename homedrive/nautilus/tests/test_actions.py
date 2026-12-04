@@ -105,24 +105,17 @@ class NotifierPosterTest(unittest.TestCase):
         n = hd_engine.Notifier(which=lambda name: None, popen=mock.Mock(side_effect=AssertionError))
         n.notify("t", "b")
 
-    def test_poster_idle_mode_uses_idle_add(self):
+    def test_poster_drains_on_a_main_loop_timer(self):
         glib, calls = mock.Mock(), []
-        p = hd_engine.Poster(glib, "idle")
+        p = hd_engine.Poster(glib)
         p.start()
         p.post(lambda: calls.append(1))
-        fn, arg = glib.idle_add.call_args[0]
-        self.assertIs(fn(arg), False)         # idle callbacks must not repeat
-        self.assertEqual(calls, [1])
-        glib.timeout_add.assert_not_called()
-
-    def test_poster_timeout_mode_drains_on_the_main_loop(self):
-        glib, calls = mock.Mock(), []
-        p = hd_engine.Poster(glib, "timeout")
-        p.start()
-        p.post(lambda: calls.append(1))
-        glib.idle_add.assert_not_called()
+        glib.idle_add.assert_not_called()     # stalls the workers in Nautilus (#236)
         self.assertEqual(calls, [])
-        tick = glib.timeout_add.call_args[0][1]
+        interval, tick = glib.timeout_add.call_args[0]
+        self.assertEqual(interval, 250)
+        self.assertTrue(tick())               # the drain keeps running
+        self.assertEqual(calls, [1])
         self.assertTrue(tick())
         self.assertEqual(calls, [1])
 
