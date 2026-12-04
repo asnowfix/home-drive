@@ -284,7 +284,7 @@ An item shows at most two emblems, one per group:
 | | uploading or waiting to upload | `homedrive-upload` | "Uploading" / "Waiting to upload" |
 | | waiting to download (pinner queue) | `homedrive-download` | "Waiting to download" |
 | Residency | pinned (self or inherited) | `homedrive-pinned` | "Pinned" / "Pinned (via folder)" |
-| | fully cached | `homedrive-cached` | "Available offline" |
+| | fully cached | `homedrive-cached` (blue check box, #238) | "Available offline" |
 | | partly / not cached / unknown | none | "Partly cached" / "Online only" / "" |
 | Mount root entry only | agent down or Drive unreachable | `homedrive-offline` | none |
 

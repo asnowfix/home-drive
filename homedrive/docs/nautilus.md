@@ -23,7 +23,7 @@ The package depends on `homedrive` and `python3-nautilus` and recommends
 |---|---|
 | `/usr/share/nautilus-python/extensions/homedrive_nautilus.py` | The extension, the only file in that directory. |
 | `/usr/share/homedrive/nautilus/*.py` | `hd_base.py`, `hd_engine.py`, `hd_model.py`, `hd_post.py`. |
-| `/usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-*.svg` | Seven emblems: issue, conflict, upload, download, pinned, cached, offline. |
+| `/usr/share/icons/hicolor/scalable/emblems/emblem-homedrive-*.svg` | Seven emblems: issue, conflict, upload, download, pinned, cached (a blue check box: "Available offline"), offline. |
 
 nautilus-python imports every `.py` in the extension directory, so nothing
 from `lib/` may be installed there. The extension finds its modules in
