@@ -197,17 +197,12 @@ class CreateLogicTest(unittest.TestCase):
         self.addCleanup(logic.engine.stop)
         self.assertEqual(logic.engine.mounts, (MOUNT, RESOLVED))
         self.assertEqual(len(logic.engine.threads), 3)
-        glib.timeout_add.assert_not_called()
-
-    def test_timeout_post_mode_installs_the_drain(self):
-        glib = mock.Mock()
-        logic = ext.create_logic(glib, {"HOMEDRIVE_RUNTIME_DIR": "/nonexistent-hd-rt", "HOMEDRIVE_NAUTILUS_POST": "timeout"})
-        self.addCleanup(lambda: [t.join(2) for t in logic.engine.threads])
-        self.addCleanup(logic.engine.stop)
-        glib.timeout_add.assert_called_once()
-        self.assertEqual(logic.engine.mounts, ())
+        glib.timeout_add.assert_called_once()    # the main-loop drain (#236)
+        glib.idle_add.assert_not_called()
 
     def test_module_imports_without_gi(self):
+        if ext.Nautilus is not None:
+            self.skipTest("python3-nautilus is installed on this host")
         self.assertIsNone(ext.Nautilus)
         self.assertFalse(hasattr(ext, "HomeDriveProvider"))
 

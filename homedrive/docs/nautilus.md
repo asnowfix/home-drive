@@ -96,9 +96,9 @@ land in #219 to #221.
 - [ ] **A0.** A file inside the FUSE mount reaches the extension with the
       `file://` scheme, and `get_path()` returns its path under the mount.
       Items in the mount show state.
-- [ ] **`GLib.idle_add` from a worker thread.** State updates arrive without
-      a crash, a hang or a GLib warning. If they do not, retry with
-      `HOMEDRIVE_NAUTILUS_POST=timeout` and report it.
+- [ ] **State updates while Nautilus is idle.** With no window activity, stop
+      the agent: the menu turns to "agent not running" within a few seconds;
+      start it: state returns without a click (#236).
 - [ ] **Every emblem renders at list and grid size** (16 px and larger):
       issue, conflict, upload, download, pinned, cached, offline. Upload
       and download share a colour and differ only by arrow direction, so

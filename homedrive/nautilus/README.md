@@ -27,10 +27,10 @@ python3 -I -m unittest discover -s homedrive/nautilus/tests
 ```
 
 Environment: `HOMEDRIVE_RUNTIME_DIR` overrides the runtime directory,
-`HOMEDRIVE_NAUTILUS_DEBUG=1` logs paths, `HOMEDRIVE_NAUTILUS_POST=timeout`
-delivers worker results with `GLib.timeout_add` instead of `GLib.idle_add`. The fallback wakes the
-main loop 10 times a second for as long as Nautilus runs, so use it only if `idle_add` from a
-worker thread proves unsafe.
+`HOMEDRIVE_NAUTILUS_DEBUG=1` logs paths. Worker results reach the main loop through a
+`GLib.timeout_add` drain every 250 ms. The drain also lets the worker threads run at all: inside
+Nautilus the main thread holds the GIL while it idles, and `GLib.idle_add` from a worker left them
+stalled (#236).
 
 The `.old.<N>` rule is ported from `internal/oldsuffix`; both ports run
 `internal/oldsuffix/testdata/cases.json`.

@@ -12,8 +12,7 @@ next to this file in a source checkout, or in /usr/share/homedrive/nautilus
 when packaged; HOMEDRIVE_NAUTILUS_LIB overrides both.
 
 Environment: HOMEDRIVE_RUNTIME_DIR (runtime dir override),
-HOMEDRIVE_NAUTILUS_DEBUG=1 (log paths), HOMEDRIVE_NAUTILUS_POST=timeout
-(deliver results with GLib.timeout_add instead of GLib.idle_add).
+HOMEDRIVE_NAUTILUS_DEBUG=1 (log paths).
 """
 import os
 import sys
@@ -192,7 +191,7 @@ def create_logic(glib, env=None):
     (a small read in the runtime dir, never in the mount)."""
     env = os.environ if env is None else env
     model = mdl.Model()
-    poster = Poster(glib, "timeout" if env.get("HOMEDRIVE_NAUTILUS_POST") == "timeout" else "idle")
+    poster = Poster(glib)
     rdir = base.runtime_dir(env)
     engine = Engine(model, lambda: base.load_discovery(rdir), poster.post)
     first = base.load_discovery(rdir)
