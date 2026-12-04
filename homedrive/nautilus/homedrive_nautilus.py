@@ -171,15 +171,23 @@ def _safely(fn):
         base.LOG.exception("homedrive-nautilus: menu action failed")
 
 
-def build_menu(nautilus, entries):
-    """Entries -> [one HomeDrive submenu item]. `nautilus` is the gi module."""
+MENU_FILE, MENU_BACKGROUND = "File", "Background"
+
+
+def build_menu(nautilus, entries, scope):
+    """Entries -> [one HomeDrive submenu item]. `nautilus` is the gi module.
+
+    `scope` (MENU_FILE or MENU_BACKGROUND) goes into every item name.
+    Nautilus 50 builds both menus for one right-click and turns item names
+    into actions, so shared names let the folder's action replace the
+    file's: pinning a file pinned the folder around it (#237)."""
     if not entries:
         return []
-    top = nautilus.MenuItem(name="HomeDrive::Top", label="HomeDrive")
+    top = nautilus.MenuItem(name="HomeDrive::%s::Top" % scope, label="HomeDrive")
     sub = nautilus.Menu()
     top.set_submenu(sub)
     for i, (label, sensitive, callback) in enumerate(entries):
-        item = nautilus.MenuItem(name="HomeDrive::Item%d" % i, label=label, sensitive=sensitive)
+        item = nautilus.MenuItem(name="HomeDrive::%s::Item%d" % (scope, i), label=label, sensitive=sensitive)
         if callback is not None:
             item.connect("activate", lambda _item, cb=callback: _safely(cb))
         sub.append_item(item)
@@ -223,14 +231,14 @@ if Nautilus is not None:
 
         def get_file_items(self, files):
             try:
-                return build_menu(Nautilus, self._logic.file_entries(files))
+                return build_menu(Nautilus, self._logic.file_entries(files), MENU_FILE)
             except Exception:
                 base.LOG.exception("homedrive-nautilus: get_file_items failed")
                 return []
 
         def get_background_items(self, current_folder):
             try:
-                return build_menu(Nautilus, self._logic.background_entries(current_folder))
+                return build_menu(Nautilus, self._logic.background_entries(current_folder), MENU_BACKGROUND)
             except Exception:
                 base.LOG.exception("homedrive-nautilus: get_background_items failed")
                 return []

@@ -123,7 +123,7 @@ class MenuTest(unittest.TestCase):
         nautilus = mock.Mock()
         calls = []
         entries = [("A", True, lambda: calls.append("a")), ("B", False, None)]
-        out = ext.build_menu(nautilus, entries)
+        out = ext.build_menu(nautilus, entries, ext.MENU_FILE)
         self.assertEqual(len(out), 1)
         top = nautilus.MenuItem.return_value
         top.set_submenu.assert_called_once_with(nautilus.Menu.return_value)
@@ -135,7 +135,20 @@ class MenuTest(unittest.TestCase):
         handler(object())
         self.assertEqual(calls, ["a"])
         self.assertEqual(nautilus.MenuItem.return_value.connect.call_count, 1)   # B has no callback
-        self.assertEqual(ext.build_menu(nautilus, []), [])
+        self.assertEqual(ext.build_menu(nautilus, [], ext.MENU_FILE), [])
+
+    def test_file_and_background_menus_never_share_item_names(self):
+        """Nautilus 50 builds both menus for one right-click and keys actions
+        by item name: a shared name runs the folder's action from the file's
+        entry (#237)."""
+        def names(scope):
+            nautilus = mock.Mock()
+            ext.build_menu(nautilus, [("A", True, lambda: None), ("B", True, lambda: None)], scope)
+            return {c.kwargs["name"] for c in nautilus.MenuItem.call_args_list}
+        file_names, bg_names = names(ext.MENU_FILE), names(ext.MENU_BACKGROUND)
+        self.assertEqual(len(file_names), 3)
+        self.assertEqual(len(bg_names), 3)
+        self.assertEqual(file_names & bg_names, set())
 
 
 class MenuActionTest(unittest.TestCase):
@@ -145,7 +158,7 @@ class MenuActionTest(unittest.TestCase):
         def boom():
             raise RuntimeError("x")
 
-        ext.build_menu(nautilus, [("A", True, boom)])
+        ext.build_menu(nautilus, [("A", True, boom)], ext.MENU_FILE)
         handler = nautilus.MenuItem.return_value.connect.call_args[0][1]
         with self.assertLogs(base.LOG, "ERROR"):
             handler(object())
@@ -174,11 +187,11 @@ class NoIOGuardTest(unittest.TestCase):
                 mock.patch.object(os.path, "realpath", boom), mock.patch.object(subprocess, "Popen", boom):
             for f in files + extras:
                 r.logic.update_file_info(f)
-            ext.build_menu(nautilus, r.logic.file_entries(files[:2]))
-            ext.build_menu(nautilus, r.logic.file_entries(files))
-            ext.build_menu(nautilus, r.logic.file_entries(extras))
-            ext.build_menu(nautilus, r.logic.background_entries(r.file("sub")))
-            ext.build_menu(nautilus, r.logic.background_entries(r.file("")))
+            ext.build_menu(nautilus, r.logic.file_entries(files[:2]), ext.MENU_FILE)
+            ext.build_menu(nautilus, r.logic.file_entries(files), ext.MENU_FILE)
+            ext.build_menu(nautilus, r.logic.file_entries(extras), ext.MENU_FILE)
+            ext.build_menu(nautilus, r.logic.background_entries(r.file("sub")), ext.MENU_BACKGROUND)
+            ext.build_menu(nautilus, r.logic.background_entries(r.file("")), ext.MENU_BACKGROUND)
             for status in ("down", "unsupported", "connecting", "none"):
                 r.model.status = status
                 r.logic.update_file_info(r.file("known"))
