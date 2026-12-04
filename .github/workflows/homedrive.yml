@@ -60,18 +60,28 @@ jobs:
       - name: Verify rclone backend imports
         run: |
           # Match only actual import statements (quoted paths), not comments.
-          # drive is the only permitted backend; crypt is pulled in transitively.
-          imports=$(grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' \
-            | grep -v '_test.go' \
-            | grep -v 'rclone/backend/drive' || true)
-          if [ -n "$imports" ]; then
-            echo "ERROR: found non-drive rclone backend imports:"
-            echo "$imports"
+          # Allow-list (#234): backend/drive anywhere; backend/local only in
+          # desktop code, where the VFS cache needs it. crypt is pulled in
+          # transitively by drive. Any other backend needs maintainer approval.
+          backends=$(grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' \
+            | grep -v '_test.go' || true)
+          other=$(printf '%s\n' "$backends" | grep -v '^$' \
+            | grep -v 'rclone/backend/drive"' | grep -v 'rclone/backend/local"' || true)
+          local_outside=$(printf '%s\n' "$backends" | grep 'rclone/backend/local"' \
+            | grep -v '^homedrive/internal/desktop/' \
+            | grep -v '^homedrive/cmd/homedrive/mount[^/]*\.go:' || true)
+          if [ -n "$other" ]; then
+            echo "ERROR: rclone backend imports outside the allow-list (drive, local):"
+            echo "$other"
             exit 1
           fi
-          drive_imports=$(grep -rn '"github.com/rclone/rclone/backend/drive"' homedrive/ --include='*.go' \
-            | grep -v '_test.go' || true)
-          echo "Drive backend imports: ${drive_imports:-none (not yet wired)}"
+          if [ -n "$local_outside" ]; then
+            echo "ERROR: backend/local imported outside desktop code:"
+            echo "$local_outside"
+            exit 1
+          fi
+          echo "Backend imports:"
+          printf '%s\n' "$backends"
 
       - name: Verify desktop-only rclone imports stay in desktop code
         run: |
