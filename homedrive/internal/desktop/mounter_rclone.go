@@ -60,6 +60,14 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 		label, confined := appArmorLabel()
 		return nil, withAppArmorHint(fmt.Errorf("desktop: %w", err), label, confined)
 	}
+	// rclone disables the cache with only a log line (#234): refuse to run
+	// uncached, since cap, eviction and pinning all depend on it.
+	if err := requireDiskCache(mp.VFS.Stats()); err != nil {
+		if uerr := mp.Unmount(); uerr != nil {
+			return nil, errors.Join(err, fmt.Errorf("desktop: unmount: %w", uerr))
+		}
+		return nil, err
+	}
 	return &rcloneMount{mp: mp}, nil
 }
 

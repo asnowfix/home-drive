@@ -263,11 +263,12 @@ GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" \
   -o homedrive-bin ./homedrive/cmd/homedrive
 du -h homedrive-bin
 
-# Exactly 1 rclone backend explicitly imported (crypt is a transitive
-# dependency of drive itself, so a raw binary symbol count over-counts;
-# verify at the source-import level instead)
-grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' \
-  | grep -v '_test.go' | grep -v 'rclone/backend/drive'
+# rclone backend allow-list: drive anywhere, local only in desktop code
+# (#234). crypt is a transitive dependency of drive itself, so a raw binary
+# symbol count over-counts; verify at the source-import level instead.
+grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' | grep -v '_test.go' \
+  | grep -v 'rclone/backend/drive"' \
+  | grep -vE '^homedrive/(internal/desktop/|cmd/homedrive/mount[^/]*\.go:).*rclone/backend/local"'
 # Expected: no output
 
 # Test coverage above 70%

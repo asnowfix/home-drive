@@ -581,6 +581,8 @@ successful connect.
 
 Goal: avoid the ~50 rclone backends (binary 5 → 40 MB).
 
+Backend allow-list (2026-12-04, #234; replaces "exactly 1 backend"): `drive` anywhere; `local` only in desktop code (`internal/desktop/`, `cmd/homedrive/mount*.go`), because rclone's VFS cache stores its data through it. Cost measured on linux/arm64 stripped: +262,144 B (+1.0%, 25,100,448 → 25,362,592 B). NAS mode never uses it at run time. Any other backend needs maintainer approval and a measured size.
+
 ```go
 import (
     _ "github.com/rclone/rclone/backend/drive"   // single backend registered
@@ -592,7 +594,7 @@ import (
 ```
 
 Verify after build:
-- `grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' | grep -v _test.go | grep -v rclone/backend/drive` → must print nothing (only `drive` may be explicitly imported; `crypt` is a transitive dependency of `drive` itself, so a raw `go tool nm` binary symbol count over-counts and is not used).
+- The backend allow-list check in AGENTS.md ("CI invariants") → must print nothing. `crypt` is a transitive dependency of `drive` itself, so a raw `go tool nm` binary symbol count over-counts and is not used.
 - `du -h homedrive` → reported, no limit (superseded 2026-11-15: the original < 25 MB target was replaced by "must run on a Raspberry Pi 3B+ alongside other workloads").
 - Use `-trimpath -ldflags="-s -w"` in Makefile and CI.
 
@@ -1476,6 +1478,6 @@ Document all of the above in `docs/dev-environment.md`.
 | System clock drift | Use mtimes returned by each side; never use local clock as reference |
 | Google native files (Docs/Sheets/Slides) | Skip + warn (out of scope v0.1) |
 | Symlinks | Document behavior: follow files, skip directory symlinks |
-| Footprint regression | Must run on a Raspberry Pi 3B+ alongside other workloads; CI reports binary size and gates on exactly 1 rclone backend |
+| Footprint regression | Must run on a Raspberry Pi 3B+ alongside other workloads; CI reports binary size and gates on the rclone backend allow-list (#234) |
 | macOS dev → Linux runtime divergence | OrbStack VM for tests, GOOS=linux gopls, build tags |
 | Future cross-device sync collision | Reserved MQTT namespaces documented in §8.3 |

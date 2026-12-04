@@ -790,7 +790,7 @@ orb run -m dev -- go test -race ./homedrive/internal/watcher/...
 Every PR must pass these checks:
 
 - Runs on a Raspberry Pi 3B+ alongside other workloads (binary size reported, not gated)
-- Exactly 1 rclone backend registered (`drive`)
+- rclone backends within the allow-list: `drive`, plus `local` in desktop-mode code only (the VFS cache needs it)
 - Test coverage > 70%
 - No `panic` outside `main`
 - No `fmt.Println` -- structured `slog` only
