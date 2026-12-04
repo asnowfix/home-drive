@@ -15,7 +15,6 @@ import (
 	// homedrive-test-mocks "MemFS/FlakyFS via RemoteFS" rule on purpose: the
 	// code under test IS the rclone vfs/mount2 integration, which has no
 	// RemoteFS seam. The CI backend grep skips _test.go files.
-	_ "github.com/rclone/rclone/backend/local"
 	rclonefs "github.com/rclone/rclone/fs"
 )
 

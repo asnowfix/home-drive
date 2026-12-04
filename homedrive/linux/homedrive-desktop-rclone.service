@@ -27,7 +27,7 @@ StartLimitIntervalSec=0
 # rclone v1.76.0 foreground mount calls sd_notify READY=1 once the mount is live
 # (cmd/mountlib/mount.go -> lib/systemd.Notify), and STOPPING=1 on exit.
 Type=notify
-Environment=HD_MOUNT=%h/GoogleDrive HD_REMOTE=gdrive: HD_RCLONE=%h/.local/bin/rclone HD_CONFIG=%E/homedrive/rclone.conf
+Environment=HD_MOUNT=%h/HomeDrive HD_REMOTE=gdrive: HD_RCLONE=%h/.local/bin/rclone HD_CONFIG=%E/homedrive/rclone.conf
 # Optional, user-owned overrides (see above). Loaded after Environment=.
 EnvironmentFile=-%E/homedrive/desktop-rclone.env
 # Clear the leftover of a crashed mount first, before mkdir (mkdir fails on a dead

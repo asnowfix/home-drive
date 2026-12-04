@@ -351,7 +351,7 @@ homedrive mount (desktop mode of the single binary, started by the graphical ses
                           ▼
                      backend/drive fs.Fs (rclone.conf via configfile)
   pinner     ── walks pinned folders, keeps them listed and recently read
-  http :6091 ── /status /healthz /metrics /pin /unpin
+  control ── HTTP over a Unix socket, <runtime_dir>/control.sock (no TCP; nautilus-extension.md 6.6.1)
   mqtt ── homedrive/<host>/<user>/desktop/... (section 8.6)
 ```
 
@@ -476,7 +476,7 @@ This replaces rclone's silent "keep local, overwrite remote".
   `vfs.VFS.Stats()` (the same data as the trial's `vfs/stats`).
 - Events: `conflict.*`, `pin.added`, `pin.removed`, `pin.rejected`,
   `cache.evicted` (rate-limited), `offline`, `online`, `oauth.refresh_failed`.
-- HTTP control on `127.0.0.1:6091` (NAS mode owns 6090).
+- Control channel: HTTP over the Unix socket `<runtime_dir>/control.sock`, no TCP listener (nautilus-extension.md section 6.6.1; supersedes `127.0.0.1:6091`). NAS mode keeps 6090.
 - slog JSON to the journal (`journalctl --user -u homedrive-desktop`).
 
 ### 8.7 What is reused and what is not
@@ -614,8 +614,8 @@ extension (Python, GObject). Not proposed for the first phases.
 | Config | `~/.config/homedrive/config.yaml` | `~/.config/homedrive/desktop.yaml` |
 | State | NAS state dir | `$XDG_STATE_HOME/home-drive/` |
 | Cache | none | `$XDG_CACHE_HOME/home-drive/` (section 8.3) |
-| Local path | `local_root` (`~/gdrive`) | mount point, e.g. `~/GoogleDrive` |
-| HTTP | 6090 | 6091 |
+| Local path | `local_root` (`~/gdrive`) | mount point, e.g. `~/HomeDrive` |
+| HTTP | 6090 | Unix socket `<runtime_dir>/control.sock` (no TCP) |
 | MQTT | `homedrive/<host>/<user>/` | `homedrive/<host>/<user>/desktop/` |
 
 Rules the desktop binary enforces at startup:
@@ -715,7 +715,7 @@ Answered on 2026-11-15 (second round):
   that are free on both the cache and Drive (as fixed for NAS mode in #151),
   and only declare a conflict when both sides changed since the journal
   fingerprint.
-- **Defaults:** mount point `~/GoogleDrive`, 5 GiB minimum free space.
+- **Defaults:** mount point `~/HomeDrive`, 5 GiB minimum free space.
 
 Answered on 2026-11-21:
 

@@ -109,8 +109,8 @@ package watcher
 Before declaring any phase done, the GitHub Actions workflow must pass:
 - `gh run watch --exit-status` on the PR's latest run.
 - The "Verify rclone backends" check is skipped when rclone is not in
-  `go.mod` (pre-Phase-2). Once rclone is added, exactly 1 backend is
-  required.
+  `go.mod` (pre-Phase-2). Once rclone is added, the backend allow-list applies:
+  `drive` anywhere, `local` only in desktop code (#234).
 
 ## Concurrency
 

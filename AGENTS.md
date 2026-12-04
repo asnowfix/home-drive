@@ -17,7 +17,7 @@ Key design points:
 - Push: fsnotify watches → debouncer → job queue → rclone Drive backend.
 - Pull: Drive Changes API every 30s + hourly bisync safety net.
 - Conflict policy: **newer wins**, loser kept as `.old.<N>`.
-- Single binary, minimal rclone import (only `backend/drive`). No binary size limit, but it must run on a Raspberry Pi 3B+ alongside other workloads (see "Target hardware").
+- Single binary, minimal rclone import (backend `drive`, plus `local` in desktop mode only). No binary size limit, but it must run on a Raspberry Pi 3B+ alongside other workloads (see "Target hardware").
 - MQTT publisher for Home Assistant integration (publish-only in v0.1).
 - HTTP control endpoint on `127.0.0.1:6090`.
 
@@ -46,11 +46,12 @@ GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" \
   -o homedrive-bin ./homedrive/cmd/homedrive
 du -h homedrive-bin
 
-# Exactly 1 rclone backend explicitly imported (crypt is a transitive
-# dependency of drive itself, so a raw binary symbol count is not a
-# reliable check -- verify at the source-import level instead)
-grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' \
-  | grep -v '_test.go' | grep -v 'rclone/backend/drive'  # must print nothing
+# rclone backends: drive anywhere, local only in desktop code (#234).
+# crypt is a transitive dependency of drive itself, so a raw binary symbol
+# count is not a reliable check -- verify at the source-import level instead.
+grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' | grep -v '_test.go' \
+  | grep -v 'rclone/backend/drive"' \
+  | grep -vE '^homedrive/(internal/desktop/|cmd/homedrive/mount[^/]*\.go:).*rclone/backend/local"'  # must print nothing
 
 # Desktop-only rclone packages only inside internal/desktop and cmd/homedrive/mount*.go
 grep -rnE '"github.com/rclone/rclone/(vfs|vfs/[^"]*|cmd/[^"]*|fs/rc[^"]*)"' homedrive/ --include='*.go' \
@@ -94,12 +95,13 @@ _ "github.com/rclone/rclone/backend/drive"
 "github.com/rclone/rclone/fs/sync"
 ```
 
-**Desktop mode only** (`homedrive mount`, design `homedrive/docs/design/desktop-mode.md` §6): the package `homedrive/internal/desktop` and the wiring `homedrive/cmd/homedrive/mount*.go` may additionally import the four packages below (and `fs/rc` if needed). A CI grep fails on any import of them elsewhere. Still exactly one backend (`backend/drive`).
+**Desktop mode only** (`homedrive mount`, design `homedrive/docs/design/desktop-mode.md` §6): the package `homedrive/internal/desktop` and the wiring `homedrive/cmd/homedrive/mount*.go` may additionally import the packages below (and `fs/rc` if needed), including `backend/local`, which rclone's VFS cache needs to store its data (#234). A CI grep fails on any import of them elsewhere. NAS-mode code still imports only the `drive` backend.
 ```go
 "github.com/rclone/rclone/vfs"
 "github.com/rclone/rclone/vfs/vfscommon"
 "github.com/rclone/rclone/cmd/mountlib"
 _ "github.com/rclone/rclone/cmd/mount2"
+_ "github.com/rclone/rclone/backend/local"   // VFS cache storage
 "github.com/rclone/rclone/fs/rc"
 ```
 
@@ -140,11 +142,11 @@ Use `homedrive-implementer` agent (`.claude/agents/homedrive-implementer.md`) fo
 2. Branch `phase-N-<short-title>`.
 3. Read the relevant skills.
 4. Implement with tests; run `orb run -m dev -- go test -race ./homedrive/...`.
-5. Verify the rclone backend count and note the arm64 binary size.
+5. Verify the rclone backend allow-list and note the arm64 binary size.
 6. Tick the phase in `homedrive/PLAN.md` §14.
 7. Open PR, link issue, paste test output.
 
-PRs that combine phases, skip required test scenarios from `homedrive/PLAN.md` §16.3, would not run on a Raspberry Pi 3B+ alongside other workloads, add rclone backends beyond `drive`, use unstructured logging, or add MQTT subscriptions in v0.1 are rejected.
+PRs that combine phases, skip required test scenarios from `homedrive/PLAN.md` §16.3, would not run on a Raspberry Pi 3B+ alongside other workloads, add rclone backends beyond the allow-list (`drive`; `local` in desktop code only), use unstructured logging, or add MQTT subscriptions in v0.1 are rejected.
 
 ## Release workflow (tagging)
 

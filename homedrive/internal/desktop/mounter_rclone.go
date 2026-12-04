@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sync"
 	"time"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
 
 	// Desktop-only rclone packages (see the homedrive-rclone-import skill):
 	// the CI grep restricts them to this package and cmd/homedrive/mount*.go.
@@ -14,6 +17,7 @@ import (
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configfile"
+	"github.com/rclone/rclone/fs/rc"
 	"github.com/rclone/rclone/vfs/vfscommon"
 )
 
@@ -56,8 +60,21 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 		label, confined := appArmorLabel()
 		return nil, withAppArmorHint(fmt.Errorf("desktop: %w", err), label, confined)
 	}
+	// rclone disables the cache with only a log line (#234): refuse to run
+	// uncached, since cap, eviction and pinning all depend on it.
+	if err := requireDiskCache(mp.VFS.Stats()); err != nil {
+		if uerr := mp.Unmount(); uerr != nil {
+			return nil, errors.Join(err, fmt.Errorf("desktop: unmount: %w", uerr))
+		}
+		return nil, err
+	}
 	return &rcloneMount{mp: mp}, nil
 }
+
+var (
+	globalOptionsOnce sync.Once
+	globalOptionsErr  error
+)
 
 // prepareRclone points rclone at homedrive's own token file and cache dir.
 // rclone's vfs writes only below config.GetCacheDir(): vfs/<remote>/ for data
@@ -67,8 +84,11 @@ func prepareRclone(spec Spec) error {
 	// It also reads RCLONE_* environment variables, which can only affect
 	// options desktop.yaml does not expose; every option it does expose is
 	// overwritten from the Spec afterwards.
-	if err := rclonefs.GlobalOptionsInit(); err != nil {
-		return fmt.Errorf("desktop: initialise rclone options: %w", err)
+	// Once per process: a second call rewrites the global option structs
+	// while a previous VFS (a test's, in practice) may still read them.
+	globalOptionsOnce.Do(func() { globalOptionsErr = rclonefs.GlobalOptionsInit() })
+	if globalOptionsErr != nil {
+		return fmt.Errorf("desktop: initialise rclone options: %w", globalOptionsErr)
 	}
 	configfile.Install()
 	if err := config.SetConfigPath(spec.TokenFile); err != nil {
@@ -132,3 +152,23 @@ func (m *rcloneMount) LazyUnmount() error {
 func (m *rcloneMount) Close() { m.mp.VFS.Shutdown() }
 
 func (m *rcloneMount) Done() <-chan error { return m.mp.ErrChan }
+
+// CacheStats implements control.StatsSource from VFS.Stats(). The values it
+// reads (bytesUsed, files, outOfSpace, uploadsQueued, uploadsInProgress) are
+// the vfs/stats fields of vfs/vfscache.Cache.Stats.
+func (m *rcloneMount) CacheStats() (control.CacheStats, bool) {
+	if m.mp.VFS == nil {
+		return control.CacheStats{}, false
+	}
+	dc, ok := m.mp.VFS.Stats()["diskCache"].(rc.Params)
+	if !ok {
+		return control.CacheStats{}, false
+	}
+	var st control.CacheStats
+	st.UsedBytes, _ = dc["bytesUsed"].(int64)
+	st.Files, _ = dc["files"].(int)
+	st.OutOfSpace, _ = dc["outOfSpace"].(bool)
+	st.UploadsQueued, _ = dc["uploadsQueued"].(int)
+	st.UploadsInProgress, _ = dc["uploadsInProgress"].(int)
+	return st, true
+}

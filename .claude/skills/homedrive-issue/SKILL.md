@@ -75,7 +75,7 @@ Phase N from `homedrive/PLAN.md` §14: <title>.
 - Tests pass on `linux/amd64` and `linux/arm64` (CI green).
 - Coverage > 70% for the package.
 - Runs on a Raspberry Pi 3B+ alongside other workloads; arm64 binary size noted.
-- Exactly 1 rclone backend in the binary.
+- rclone backends within the allow-list (`drive`; `local` in desktop code only).
 - `homedrive/PLAN.md` updated to mark phase complete.
 ```
 

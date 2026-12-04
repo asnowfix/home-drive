@@ -6,7 +6,8 @@ description: Rules for importing rclone packages and calling rclone from Go in h
 # Importing rclone in homedrive
 
 Goal: keep the build lean (it must run on a Raspberry Pi 3B+ alongside other
-workloads) by registering only the Drive backend, and
+workloads) by registering only the backends it needs (`drive`; `local` in desktop
+mode, for the VFS cache), and
 keep all rclone calls behind a stable wrapper interface.
 
 ## Allow-list
@@ -35,13 +36,17 @@ import (
     "github.com/rclone/rclone/cmd/mountlib"
     _ "github.com/rclone/rclone/cmd/mount2"
     "github.com/rclone/rclone/fs/rc"
+    _ "github.com/rclone/rclone/backend/local" // VFS cache storage (#234)
 )
 ```
 
 A CI grep (`.github/workflows/homedrive.yml`) fails on any import of `vfs*`,
-`cmd/*` or `fs/rc*` outside those paths. There is still exactly one backend
-(`backend/drive`); test files may import `backend/local` for in-process FUSE
-tests. In desktop code the `internal/rcloneclient`-only wrapper rule below does
+`cmd/*` or `fs/rc*` outside those paths. `backend/local` is allowed only
+there too: rclone's VFS cache stores data through it, and without it rclone
+only logs an error and mounts uncached (#234), so `homedrive mount` refuses
+to start without the disk cache. NAS-mode code imports only `backend/drive`.
+No `_test.go` file in `internal/desktop` may import `backend/local`: the
+package's own registration test would then pass on the test's import. In desktop code the `internal/rcloneclient`-only wrapper rule below does
 not apply: `internal/desktop` talks to vfs and mountlib directly.
 
 Adding **any** other rclone package requires:
@@ -141,12 +146,12 @@ Dry-run also disables store writes so re-runs replay the same plan.
 # Binary size (reported, no limit)
 du -h homedrive
 
-# Only "drive" may be explicitly imported anywhere in source. crypt is a
-# transitive dependency of drive itself, so a raw go tool nm binary symbol
+# Backend allow-list: drive anywhere, local only in desktop code. crypt is
+# a transitive dependency of drive itself, so a raw go tool nm binary symbol
 # count is not a reliable check -- verify at the source-import level.
-imports=$(grep -rn '"github.com/rclone/rclone/backend/' . --include='*.go' \
-  | grep -v '_test.go' | grep -v 'rclone/backend/drive' || true)
-test -z "$imports"
+grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' | grep -v '_test.go' \
+  | grep -v 'rclone/backend/drive"' \
+  | grep -vE '^homedrive/(internal/desktop/|cmd/homedrive/mount[^/]*\.go:).*rclone/backend/local"'  # must print nothing
 ```
 
 CI enforces both. Local builds should run these too.
