@@ -68,6 +68,22 @@ is not documented. Tighten it if the CI snapshot job shows the template expands.
 - Nautilus cannot reload extensions: restart it with `nautilus -q` after an
   install or upgrade.
 - The status column is off by default; enable it in the Files column chooser.
+- A file added on Drive (not through the mount) appears in an open Files
+  window only after a refresh (F5) or on re-entering the folder: a FUSE mount
+  sends Files no change notifications. Files written through the mount appear
+  at once.
+- The download emblem means "waiting to download" for a pin (the pinner's
+  queue). Opening or reading an unpinned file shows no download emblem
+  (design Q6; a live "downloading" state is deferred, design C3).
+- The mount root has no HomeDrive menu. A cleanly stopped agent unmounts, so
+  the "agent not running" item only shows inside a mount left behind by an
+  agent that died; after a stop, the root shows the offline emblem. After a
+  long outage the extension may take up to 30 s to notice a restarted agent
+  (retry back-off).
+- After an agent restart, a window that was showing a very large folder
+  reloads it through the new mount: Files showed "loading" for about 40 s on
+  a 10,000-file folder (Nautilus 50.2.2), with the extension idle. Do not
+  force-quit it.
 
 ## Manual test checklist
 
@@ -100,7 +116,9 @@ land in #219 to #221.
       the agent: the menu turns to "agent not running" within a few seconds;
       start it: state returns without a click (#236).
 - [ ] **Every emblem renders at list and grid size** (16 px and larger):
-      issue, conflict, upload, download, pinned, cached, offline. Upload
+      issue, conflict, upload, download, pinned, cached, offline. Download
+      shows only while a pin waits to fetch a file (pin an uncached file);
+      issue needs a retrying upload, so checking its icon by eye is enough. Upload
       and download share a colour and differ only by arrow direction, so
       check the direction. A missing icon only logs a `g_warning`, so check each one by eye.
 - [ ] **`notify-send` from inside Nautilus** shows a notification (trigger a
@@ -120,8 +138,9 @@ land in #219 to #221.
    "Pinned via".
 5. A write then close shows "Waiting to upload" within about 2.5 s, and the
    emblem clears after the upload.
-6. With the agent stopped there is one "not running" item. After a restart,
-   state returns without restarting Nautilus.
+6. With the agent stopped, the mount root shows the offline emblem (an agent
+   that died without unmounting shows one "not running" item instead). After
+   a restart, state returns within about 30 s without restarting Nautilus.
 7. A 10,000-file folder scrolls without stutter, and Nautilus is idle
    afterwards.
 8. The column is off by default and empty outside the mount.
