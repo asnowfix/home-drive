@@ -453,8 +453,9 @@ Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
 - Before the VFS uploads a dirty file (`GuardFs` `Put`/`Object.Update`),
   `GuardFs` stats the remote. A conflict exists only when both sides changed
   since the version the cached copy was taken from:
-  - local newer: server-side move the remote to `<path>.old.<N>` on Drive, then
-    upload (loser kept on the remote side, as in NAS mode);
+  - local newer: server-side copy of the remote to `<path>.old.<N>` on Drive,
+    then update `<path>` in place by its Drive ID (loser kept on the remote
+    side; `<path>` keeps its Drive ID, shares and revisions);
   - remote newer: upload the local content as `<path>.old.<N>` on Drive instead,
     and let the VFS re-fetch the remote version. Both versions are then on Drive
     and visible in the mount (desktop mode has no separate "local side": the cache
