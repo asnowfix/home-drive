@@ -446,22 +446,30 @@ connectivity probe and no queueing of metadata operations:
 
 ### 8.5 Conflicts: newer_wins and `.old.<N>`
 
-Same policy and naming as NAS mode (PLAN.md §11), reusing `internal/oldsuffix`
-and the store journal:
+Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
+#179). The decisions of this study stand:
 
-- On download, the journal records `{path, remote_id, remote_mtime, remote_md5}`.
+- Same policy and naming as NAS mode (PLAN.md §11), reusing `internal/oldsuffix`.
 - Before the VFS uploads a dirty file (`GuardFs` `Put`/`Object.Update`),
-  `GuardFs` stats the remote. If its mtime/MD5 differ from the journal, it is a
-  conflict:
-  - local newer: server-side move the remote to `<path>.old.<N>` on Drive, then
-    upload (loser kept on the remote side, as in NAS mode);
+  `GuardFs` stats the remote. A conflict exists only when both sides changed
+  since the version the cached copy was taken from:
+  - local newer: server-side copy of the remote to `<path>.old.<N>` on Drive,
+    then update `<path>` in place by its Drive ID (loser kept on the remote
+    side; `<path>` keeps its Drive ID, shares and revisions);
   - remote newer: upload the local content as `<path>.old.<N>` on Drive instead,
     and let the VFS re-fetch the remote version. Both versions are then on Drive
     and visible in the mount (desktop mode has no separate "local side": the cache
     is not a sync root).
+- No conflict chains (section 12): never a conflict on a file that is itself a
+  `.old.<N>` copy, `<N>` free on both Drive and the cache.
 - Emits `conflict.detected` / `conflict.resolved` like NAS mode.
 
 This replaces rclone's silent "keep local, overwrite remote".
+
+Proposed in desktop-conflicts.md and pending the maintainer's agreement: the
+version the local edit started from is read from rclone's own per-item cache
+metadata instead of a fingerprint journal in `internal/store` (its section 6.3),
+and the `GuardFs` skeleton is built in D4 rather than D2 (its section 5).
 
 ### 8.6 Observability
 
