@@ -209,9 +209,13 @@ Why each step exists (verified unless marked):
   again (500-501). Drive's `SetModTime` updates only the object's modified date
   (drive.go:4305), so the MD5 part of the base survives, but the **remote winner
   gets the local touch time**, which skews `newer_wins`. `guardObject.SetModTime`
-  therefore checks `Dirty`; if so it stores the snapshot and returns
-  `fs.ErrorCantSetModTime`, which rclone treats as a no-op (file.go:503). The new
-  mtime is in the cache file and reaches Drive with the upload.
+  therefore checks `Dirty`; if so it returns `fs.ErrorCantSetModTime`, which
+  rclone treats as a no-op and clears the pending mtime (file.go:503). It takes
+  **no** snapshot (confirm review, 2026-12-05): a touch changes neither the MD5
+  nor rclone's fingerprint source, and `_store` applies a pending touch through
+  `storeFn` before it clears `Dirty` (item.go ~674-682), so a snapshot taken
+  there would outlive the upload and become a wrong base for the next edit. The
+  new mtime is in the cache file and reaches Drive with the upload.
 - **Remaining loss of the base (*inferred*).** If a dirty file is re-opened after
   the VFS listed a newer remote, `item.o` becomes the newer object; a later touch
   recomputes the base from it at file.go:462, before GuardFs sees anything. The
@@ -252,7 +256,7 @@ mode's `remoteChangedSince`); else changed.
 | any | Google Doc (MIME `application/vnd.google-apps.*`, size -1, no MD5) | pass through to `cur.Update`, which Drive refuses (`drive.go:4599`); not a conflict |
 | none | not found | new file: inner `Put` |
 | none | found, same MD5 as `src` | nothing to upload |
-| none | found, `cur` modified more than 1 s after `src`'s mtime | **conflict** (the remote changed after the local content was written) |
+| none | found, `cur` modified more than 1 s after the cache file's ctime | **conflict** (the remote changed after the local content was written) |
 | none | found, otherwise | plain update |
 | set | not found | **delete-vs-modify** (6.5.3) |
 | set | found, unchanged vs base | plain update |
@@ -278,6 +282,18 @@ write, as a conflict, which `newer_wins` then resolves for the remote. The miss
 left: a remote edit made between the last remote sight and the local write, when
 no base is known; Drive's revision history still holds it. Clock skew between
 the desktop and Drive beyond 1 s shifts the rule (*inferred*).
+
+The local write time is the cache file's **ctime** (`st_ctim`; desktop mode is
+Linux only), not `src.ModTime`: tools that preserve mtimes (`rsync -a`, `cp -p`,
+`tar x`, then a rename over `P`) carry an old mtime, which would turn an ordinary
+overwrite into a conflict the remote wins (confirm review, 2026-12-05). Writes,
+renames and `Chtimes` all bump ctime. Residual: Drive's `modifiedTime` is set by
+the client, so a remote edit that carries an old mtime is missed.
+
+Coverage note: the last-transfer record (step 3) is filled only by downloads and
+uploads in this process. After a restart, cached and pinned files are served
+without a download, so for them this rule, not step 3, is what keeps atomic
+saves plain. The snapshot taken in `GuardFs.Move` is dropped when `P` is removed.
 
 5. On a conflict, the winner is `newer_wins` on `src.ModTime` (the cache file's
    mtime: the last write, `Item._dirty`, or the user's `Chtimes`) against
