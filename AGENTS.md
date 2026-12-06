@@ -54,7 +54,7 @@ grep -rn '"github.com/rclone/rclone/backend/' homedrive/ --include='*.go' | grep
   | grep -vE '^homedrive/(internal/desktop/|cmd/homedrive/mount[^/]*\.go:).*rclone/backend/local"'  # must print nothing
 
 # Desktop-only rclone packages only inside internal/desktop and cmd/homedrive/mount*.go
-grep -rnE '"github.com/rclone/rclone/(vfs|vfs/[^"]*|cmd/[^"]*|fs/rc[^"]*)"' homedrive/ --include='*.go' \
+grep -rnE '"github.com/rclone/rclone/(vfs|vfs/[^"]*|cmd/[^"]*|fs/rc[^"]*|fs/hash)"' homedrive/ --include='*.go' \
   | grep -v '^homedrive/internal/desktop/' | grep -v '^homedrive/cmd/homedrive/mount[^/]*\.go:'  # must print nothing
 ```
 
@@ -103,7 +103,10 @@ _ "github.com/rclone/rclone/backend/drive"
 _ "github.com/rclone/rclone/cmd/mount2"
 _ "github.com/rclone/rclone/backend/local"   // VFS cache storage
 "github.com/rclone/rclone/fs/rc"
+"github.com/rclone/rclone/fs/hash"           // GuardFs: guardObject.Hash(ctx, hash.Type), Hashes() hash.Set (#245)
 ```
+
+`fs/hash` is needed because `fs.Object` declares `Hash(ctx, hash.Type)`: `guardObject` (the `GuardFs` object wrapper, `homedrive/docs/design/desktop-conflicts.md` §6.2) must name the type to implement it, and no rclone package re-exports it. It is already linked through `fs`, so binary size is unchanged. The CI grep covers it too.
 
 ## Code conventions (binding)
 
