@@ -55,7 +55,9 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	}
 	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
 	// sees an upload before it happens (desktop-conflicts.md section 5).
-	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, NewGuardFs(ctx, f), mountOptions(spec), vfsOptions(spec))
+	guard := NewGuardFs(ctx, f)
+	vopt := vfsOptions(spec)
+	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vopt)
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.
 	if _, err := mp.Mount(); err != nil {
@@ -69,6 +71,11 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 			return nil, errors.Join(err, fmt.Errorf("desktop: unmount: %w", uerr))
 		}
 		return nil, err
+	}
+	// Uploads fail retryably until the guard knows where the cache metadata is.
+	if !guard.attachVFS(mp.VFS.Stats(), vopt.FastFingerprint) {
+		_ = mp.Unmount()
+		return nil, fmt.Errorf("desktop: VFS reports no cache metadata path: %w", ErrVFSCacheDisabled)
 	}
 	return &rcloneMount{mp: mp}, nil
 }

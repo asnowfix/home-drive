@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -79,30 +80,47 @@ func (o *guardObject) Hash(ctx context.Context, ty hash.Type) (string, error) {
 // Storable implements fs.ObjectInfo.
 func (o *guardObject) Storable() bool { return o.identity().Storable() }
 
-// SetModTime implements fs.Object. Skeleton: forwards by identity. Once
-// conflict logic exists the caller must rebind on every outcome (design M1):
-// content stays stale otherwise.
+// SetModTime implements fs.Object. For a dirty item it refuses with
+// ErrorCantSetModTime, which rclone treats as a no-op (file.go
+// _applyPendingModTime): stamping the remote would give it the local touch
+// time and skew newer_wins, while the new mtime is in the cache file and
+// travels with the upload. No base snapshot is taken (design 6.3): a touch
+// changes neither the MD5 nor the fingerprint source.
 func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
+	if o.g.isDirty(o.Remote()) {
+		slog.Warn("skipped remote SetModTime of a file with unuploaded changes", "op", "conflict", "path", o.Remote())
+		return rclonefs.ErrorCantSetModTime
+	}
 	return o.identity().SetModTime(ctx, t)
 }
 
 // Open implements fs.Object.
 func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) (io.ReadCloser, error) {
-	return o.view().Open(ctx, options...)
+	v := o.view()
+	rc, err := v.Open(ctx, options...)
+	if err == nil {
+		o.g.recordTransfer(ctx, v.Remote(), v) // the version the cache now holds
+	}
+	return rc, err
 }
 
-// Update implements fs.Object. Skeleton: forwards by identity; the remote's
-// object updates itself in place, so this one describes the new state
-// afterwards. No lock is held across the upload. Every outcome of a guarded
-// Update must end in rebind (design M1: operations.Copy verifies and, on a
-// mismatch, removes this object itself); a rebased content stays stale
-// otherwise.
+// Update implements fs.Object through the conflict check. Every outcome ends
+// in rebind inside upload (design M1: operations.Copy verifies and, on a
+// mismatch, removes this object itself). No lock is held across the upload.
 func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) error {
-	return o.identity().Update(ctx, in, src, options...)
+	_, err := o.g.upload(ctx, o, in, src, options...)
+	return err
 }
 
-// Remove implements fs.Object.
-func (o *guardObject) Remove(ctx context.Context) error { return o.identity().Remove(ctx) }
+// Remove implements fs.Object. What is known about the path goes with it.
+func (o *guardObject) Remove(ctx context.Context) error {
+	path := o.Remote()
+	err := o.identity().Remove(ctx)
+	if err == nil {
+		o.g.forget(path)
+	}
+	return err
+}
 
 // ID implements fs.IDer.
 func (o *guardObject) ID() string {
