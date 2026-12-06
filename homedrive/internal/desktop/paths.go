@@ -102,9 +102,9 @@ func (e Env) DefaultNASConfigPath() string {
 	return filepath.Join(e.ConfigDir(), "config.yaml")
 }
 
-// DefaultMountPoint is the default mount point, ~/GoogleDrive.
+// DefaultMountPoint is the default mount point, ~/HomeDrive.
 func (e Env) DefaultMountPoint() string {
-	return filepath.Join(e.Home, "GoogleDrive")
+	return filepath.Join(e.Home, "HomeDrive")
 }
 
 // RcloneDefaultConfig mirrors where rclone itself looks for rclone.conf when

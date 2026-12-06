@@ -1,6 +1,9 @@
 package oldsuffix
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -241,4 +244,42 @@ func TestNextOldN_Cases(t *testing.T) {
 			t.Errorf("NextOldN = (%q, %d), want (\"f.md\", %d)", base, n, maxProbe)
 		}
 	})
+}
+
+// TestMatcher_SharedCases runs the table shared with the Nautilus
+// extension's Python tests (homedrive/nautilus/tests), so the two ports of
+// the .old.<N> rule cannot drift apart.
+func TestMatcher_SharedCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "cases.json"))
+	if err != nil {
+		t.Fatalf("read cases.json: %v", err)
+	}
+	var cases []struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		IsOld bool   `json:"is_old"`
+		Base  string `json:"base"`
+		Depth int    `json:"depth"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("parse cases.json: %v", err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("cases.json is empty")
+	}
+	m, err := New(DefaultFormat)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			if got := m.IsOld(tc.Path); got != tc.IsOld {
+				t.Errorf("IsOld(%q) = %v, want %v", tc.Path, got, tc.IsOld)
+			}
+			base, depth := m.Base(tc.Path)
+			if base != tc.Base || depth != tc.Depth {
+				t.Errorf("Base(%q) = (%q, %d), want (%q, %d)", tc.Path, base, depth, tc.Base, tc.Depth)
+			}
+		})
+	}
 }

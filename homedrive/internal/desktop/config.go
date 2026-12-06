@@ -53,7 +53,7 @@ type Config struct {
 	// Remote is the rclone remote to mount, "name:" for the Drive root or
 	// "name:sub/folder" for a subfolder.
 	Remote string `yaml:"remote"`
-	// MountPoint is where the filesystem is mounted (default ~/GoogleDrive).
+	// MountPoint is where the filesystem is mounted (default ~/HomeDrive).
 	MountPoint string `yaml:"mount_point"`
 	// TokenFile is the private rclone.conf holding the OAuth token.
 	TokenFile string `yaml:"token_file"`

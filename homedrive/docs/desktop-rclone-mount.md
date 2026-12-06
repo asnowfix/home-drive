@@ -1,7 +1,7 @@
 # Desktop baseline: session-bound `rclone mount` (D0)
 
 This page documents the **interim baseline** of desktop mode: a plain
-`rclone mount` of your Google Drive on `~/GoogleDrive`, started and stopped with
+`rclone mount` of your Google Drive on `~/HomeDrive`, started and stopped with
 your graphical session by a systemd **user** unit. It needs no homedrive binary
 and no Go code. Phases D1 and later of
 [the desktop-mode design](design/desktop-mode.md) (epic #147) replace it with
@@ -23,7 +23,7 @@ kept in a local cache.
   v1.76.0 there, for example with `go install github.com/rclone/rclone@v1.76.0`
   and copying the binary, or from the rclone release archive); set `HD_RCLONE`
   in the settings file to use another path.
-- `~/GoogleDrive` must be absent or empty: rclone refuses a non-empty mount
+- `~/HomeDrive` must be absent or empty: rclone refuses a non-empty mount
   point, and the unit would then retry every minute for ever.
 - Enough disk for the cache (see "Cache size").
 
@@ -35,7 +35,7 @@ your systemd user manager** (not only your shell).
 
 | What | Path | Default |
 |---|---|---|
-| Mount point | `%h/GoogleDrive` | `~/GoogleDrive` |
+| Mount point | `%h/HomeDrive` | `~/HomeDrive` |
 | Cache | `$XDG_CACHE_HOME/home-drive` (`%C/home-drive`) | `~/.cache/home-drive` |
 | Private token file | `$XDG_CONFIG_HOME/homedrive/rclone.conf` (`%E/homedrive/rclone.conf`) | `~/.config/homedrive/rclone.conf` |
 | Optional settings | `$XDG_CONFIG_HOME/homedrive/desktop-rclone.env` | `~/.config/homedrive/desktop-rclone.env` (absent by default) |
@@ -67,7 +67,7 @@ without editing the unit, in the optional settings file
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HD_MOUNT` | `%h/GoogleDrive` | mount point |
+| `HD_MOUNT` | `%h/HomeDrive` | mount point |
 | `HD_REMOTE` | `gdrive:` | rclone remote (and path) to mount |
 | `HD_RCLONE` | `%h/.local/bin/rclone` | rclone binary |
 | `HD_CONFIG` | `%E/homedrive/rclone.conf` | token file (also set in `AssertPathExists=`: change both, with `systemctl --user edit`) |
@@ -134,7 +134,7 @@ real drain (design section 9.3).
 Cleanup of a crashed mount: before start and after stop, the unit runs
 `fusermount3 -uz` **only** if the mount point is an `rclone` FUSE mount whose
 daemon is gone (`stat` fails); a live mount is never touched. By hand:
-`fusermount3 -u ~/GoogleDrive`. A clean stop exits with status 143, which the
+`fusermount3 -u ~/HomeDrive`. A clean stop exits with status 143, which the
 unit treats as success.
 
 If the start fails (bad token, wrong remote), it is retried every 60 s without
@@ -193,8 +193,14 @@ Full data: design doc sections 3.2-3.3. The ones that matter day to day:
 
 ## Coexistence
 
+- **Upgrading from `~/GoogleDrive`.** Earlier versions of this unit mounted on
+  `~/GoogleDrive`. The default is now `~/HomeDrive`; no automatic migration
+  happens. To keep the old location, set `HD_MOUNT` to it (see the environment
+  table). Or stop the unit, unmount, and move or recreate the mount directory as
+  `~/HomeDrive`.
+
 - **Never put the mount point inside, or around, a NAS-mode `local_root`.** The
-  default `~/GoogleDrive` must not be, contain or sit inside the `local_root`
+  default `~/HomeDrive` must not be, contain or sit inside the `local_root`
   of `config.yaml` (for example `~/gdrive`). The unit does not check this.
 - **A mount and a root-syncing NAS-mode agent on the same Drive fight**: a
   NAS-mode agent syncing the Drive root creates `.old.<N>` copies for files that
