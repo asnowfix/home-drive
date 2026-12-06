@@ -66,6 +66,10 @@ type Info struct {
 	Size int64
 	// ATime is the cache's last access time for the file.
 	ATime time.Time
+	// Fingerprint and Dirty are meaningful only when State != Unknown: a
+	// missing key reads as "" and false, so an empty Fingerprint means "no
+	// base recorded", never "clean".
+	//
 	// Fingerprint is rclone's fingerprint of the remote object the cached
 	// copy was taken from ("" when rclone has not recorded one). A dirty
 	// item keeps it when the remote changes, which is how a local edit is

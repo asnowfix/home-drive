@@ -32,7 +32,7 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 	files := map[string]string{
 		"Docs/a.txt": "alpha", "Docs/sub/b.txt": "bravo!", "other.txt": "zzz", "ops.txt": "operations",
 		"probe/untouched.bin": "u", "probe/full.bin": strings.Repeat("f", 2048), "probe/empty.txt": "",
-		"probe/big.bin": strings.Repeat("b", probeBigSize), "probe/dirty.txt": "original",
+		"probe/big.bin": strings.Repeat("b", probeBigSize), "probe/dirty.txt": "original", "probe/clean2.txt": "control",
 	}
 	for p, body := range files {
 		full := filepath.Join(remote, filepath.FromSlash(p))
@@ -63,7 +63,8 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 	opt := vfsOptions(spec)
 	opt.HandleCaching = rclonefs.Duration(100 * time.Millisecond)
 	// Keep dirty items dirty: the fingerprint pin needs one that is not
-	// uploaded before the test has looked at it.
+	// uploaded before the test has looked at it. No subtest on this shared
+	// VFS may therefore rely on an upload happening.
 	opt.WriteBack = rclonefs.Duration(time.Hour)
 	v := vfs.New(context.Background(), f, opt)
 	t.Cleanup(v.Shutdown)

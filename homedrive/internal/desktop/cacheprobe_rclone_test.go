@@ -156,17 +156,30 @@ func fingerprintOnRealVFS(t *testing.T, v *vfs.VFS, remote string) {
 
 	// The remote changes behind the VFS's back; the dirty item is reopened,
 	// which makes rclone compare the fingerprints (item.go _checkObject).
-	full := filepath.Join(remote, filepath.FromSlash(name))
-	if err := os.WriteFile(full, []byte("changed on the remote side"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(time.Hour)
-	if err := os.Chtimes(full, future, future); err != nil {
-		t.Fatal(err)
+	// A clean control item gets the same remote change: its fingerprint must
+	// change, which proves the comparison ran, so the dirty item's unchanged
+	// fingerprint is rclone's keep branch (item.go _checkObject).
+	const control = "probe/clean2.txt"
+	readThrough(t, v, control, -1)
+	var ctl cacheprobe.Info
+	waitFor(t, "a clean control item", func() bool { ctl = p.Lookup(control); return ctl.Fingerprint != "" })
+	for _, n := range []string{name, control} {
+		full := filepath.Join(remote, filepath.FromSlash(n))
+		if err := os.WriteFile(full, []byte("changed on the remote side"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		future := time.Now().Add(time.Hour)
+		if err := os.Chtimes(full, future, future); err != nil {
+			t.Fatal(err)
+		}
 	}
 	v.FlushDirCache()
 	readThrough(t, v, name, -1)
-	time.Sleep(300 * time.Millisecond) // past the 100 ms handle-caching save
+	readThrough(t, v, control, -1)
+	waitFor(t, "the control item's fingerprint to change", func() bool {
+		in := p.Lookup(control)
+		return in.State != cacheprobe.Unknown && in.Fingerprint != ctl.Fingerprint
+	})
 	after := p.Lookup(name)
 	if !after.Dirty {
 		t.Fatalf("item no longer dirty after the remote change: %+v", after)
