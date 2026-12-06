@@ -40,12 +40,14 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
 // not propagate them). g implements neither PutStreamer, PutUncheckeder,
 // OpenWriterAter nor OpenChunkWriter, so none is exposed: each would let an
 // upload bypass Put/Update. A boolean added by a future rclone starts false
-// (fail closed).
+// (fail closed). WriteDirSetModTime, WriteMetadata and UserMetadata are left
+// false too: the methods behind them (DirSetModTime, SetMetadata) are not
+// forwarded.
 func guardFeatures(ctx context.Context, g *GuardFs, remote rclonefs.Fs) *rclonefs.Features {
 	all := &rclonefs.Features{
 		CaseInsensitive: true, DuplicateFiles: true, ReadMimeType: true, WriteMimeType: true,
-		ReadMetadata: true, WriteMetadata: true, UserMetadata: true,
-		ReadDirMetadata: true, WriteDirMetadata: true, WriteDirSetModTime: true,
+		ReadMetadata:    true,
+		ReadDirMetadata: true, WriteDirMetadata: true,
 		UserDirMetadata: true, DirModTimeUpdatesOnWrite: true, CanHaveEmptyDirectories: true,
 		BucketBased: true, BucketBasedRootOK: true, SetTier: true, GetTier: true,
 		ServerSideAcrossConfigs: true, SlowModTime: true, SlowHash: true,
@@ -186,17 +188,28 @@ func (g *GuardFs) CleanUp(ctx context.Context) error {
 
 // ChangeNotify implements fs.ChangeNotifier: the VFS callback is kept by the
 // relay (which can inject changes) and the remote's polling is pointed at it.
+//
+// The poll channel is proxied: the VFS sends on it unbuffered, and when it
+// closes (VFS shutdown) or ctx ends the relay forgets the callback, so
+// InjectChange reports false instead of calling a dead VFS.
 func (g *GuardFs) ChangeNotify(ctx context.Context, fn func(string, rclonefs.EntryType), poll <-chan time.Duration) {
 	g.relay.set(fn)
+	proxy := make(chan time.Duration)
 	if do, ok := g.remote.(rclonefs.ChangeNotifier); ok {
-		do.ChangeNotify(ctx, g.relay.forward, poll)
-		return
+		do.ChangeNotify(ctx, g.relay.forward, proxy)
 	}
-	go func() { // the VFS sends on poll unbuffered: keep draining it
+	go func() {
+		defer close(proxy)
+		defer g.relay.set(nil)
 		for {
 			select {
-			case _, open := <-poll:
+			case d, open := <-poll:
 				if !open {
+					return
+				}
+				select { // the remote may not read (it has none, or stopped)
+				case proxy <- d:
+				case <-ctx.Done():
 					return
 				}
 			case <-ctx.Done():

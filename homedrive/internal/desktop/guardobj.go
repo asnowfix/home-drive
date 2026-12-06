@@ -79,7 +79,9 @@ func (o *guardObject) Hash(ctx context.Context, ty hash.Type) (string, error) {
 // Storable implements fs.ObjectInfo.
 func (o *guardObject) Storable() bool { return o.identity().Storable() }
 
-// SetModTime implements fs.Object. Skeleton: forwards by identity.
+// SetModTime implements fs.Object. Skeleton: forwards by identity. Once
+// conflict logic exists the caller must rebind on every outcome (design M1):
+// content stays stale otherwise.
 func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
 	return o.identity().SetModTime(ctx, t)
 }
@@ -91,7 +93,10 @@ func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) 
 
 // Update implements fs.Object. Skeleton: forwards by identity; the remote's
 // object updates itself in place, so this one describes the new state
-// afterwards. No lock is held across the upload.
+// afterwards. No lock is held across the upload. Every outcome of a guarded
+// Update must end in rebind (design M1: operations.Copy verifies and, on a
+// mismatch, removes this object itself); a rebased content stays stale
+// otherwise.
 func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) error {
 	return o.identity().Update(ctx, in, src, options...)
 }

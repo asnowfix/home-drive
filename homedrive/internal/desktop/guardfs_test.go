@@ -221,10 +221,9 @@ func TestGuardFs_CachePathsAndFingerprints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b := make([]byte, 5); true {
-			if _, err := h.Read(b); err != nil || !bytes.Equal(b, []byte("hello")) {
-				t.Fatalf("read = %q, %v", b, err)
-			}
+		b := make([]byte, 5)
+		if _, err := h.Read(b); err != nil || !bytes.Equal(b, []byte("hello")) {
+			t.Fatalf("read = %q, %v", b, err)
 		}
 		if err := h.Close(); err != nil {
 			t.Fatal(err)
@@ -273,4 +272,43 @@ func metaFingerprint(t *testing.T, dir string) string {
 		}
 	}
 	return ""
+}
+
+// TestGuardFs_Forwarded drives the forwarded methods that nothing else
+// exercises and checks the remote saw the call.
+func TestGuardFs_Forwarded(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		do   func(g *GuardFs) error
+		want string
+	}{
+		{"Mkdir", func(g *GuardFs) error { return g.Mkdir(ctx, "d") }, "Mkdir d"},
+		{"Rmdir", func(g *GuardFs) error { return g.Rmdir(ctx, "d") }, "Rmdir d"},
+		{"Purge", func(g *GuardFs) error { return g.Purge(ctx, "d") }, "Purge d"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, f := newGuard(t)
+			if err := tt.do(g); err != nil {
+				t.Fatal(err)
+			}
+			if log := f.callLog(); len(log) != 1 || log[0] != tt.want {
+				t.Errorf("remote calls = %v, want [%s]", log, tt.want)
+			}
+		})
+	}
+	t.Run("absent on the remote", func(t *testing.T) {
+		g, _ := newGuard(t)
+		if _, err := g.About(ctx); !errors.Is(err, rclonefs.ErrorNotImplemented) {
+			t.Errorf("About = %v", err)
+		}
+		if err := g.CleanUp(ctx); !errors.Is(err, rclonefs.ErrorNotImplemented) {
+			t.Errorf("CleanUp = %v", err)
+		}
+		if err := g.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown = %v", err)
+		}
+		g.DirCacheFlush()
+	})
 }

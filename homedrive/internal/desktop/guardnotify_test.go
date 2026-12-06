@@ -89,3 +89,20 @@ func TestGuardFs_ChangeNotify(t *testing.T) {
 		}
 	})
 }
+
+func TestGuardFs_ChangeNotify_Shutdown(t *testing.T) {
+	g, _ := newGuard(t)
+	poll := make(chan time.Duration)
+	g.ChangeNotify(context.Background(), func(string, rclonefs.EntryType) {}, poll)
+	if !g.InjectChange("x", rclonefs.EntryObject) {
+		t.Fatal("injection refused while the VFS is running")
+	}
+	close(poll) // VFS shutdown
+	deadline := time.Now().Add(2 * time.Second)
+	for g.InjectChange("x", rclonefs.EntryObject) {
+		if time.Now().After(deadline) {
+			t.Fatal("relay still holds the callback after the poll channel closed")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
