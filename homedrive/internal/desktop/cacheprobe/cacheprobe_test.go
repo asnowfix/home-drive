@@ -98,6 +98,38 @@ func TestLookup_SizeAndATime(t *testing.T) {
 	}
 }
 
+func TestLookup_FingerprintAndDirty(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux")
+	}
+	tests := []struct {
+		name, content string
+		wantFP        string
+		wantDirty     bool
+		wantUnknown   bool
+	}{
+		{"clean with fingerprint", `{"Size":7,"Fingerprint":"7,2026-12-03,abc","Dirty":false}`, "7,2026-12-03,abc", false, false},
+		{"dirty keeps fingerprint", `{"Size":7,"Fingerprint":"7,2026-12-03,abc","Dirty":true}`, "7,2026-12-03,abc", true, false},
+		{"dirty without fingerprint", `{"Size":0,"Dirty":true}`, "", true, false},
+		{"keys absent", `{"Size":7}`, "", false, false},
+		{"malformed JSON", `{"Dirty":true,"Fingerprint":`, "", false, true},
+		{"wrong type", `{"Dirty":"yes"}`, "", false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeMeta(t, root, "f", tc.content)
+			in := New(root).Lookup("f")
+			if (in.State == Unknown) != tc.wantUnknown {
+				t.Errorf("State = %q, want unknown %v", in.State, tc.wantUnknown)
+			}
+			if in.Fingerprint != tc.wantFP || in.Dirty != tc.wantDirty {
+				t.Errorf("Lookup = %+v, want fingerprint %q dirty %v", in, tc.wantFP, tc.wantDirty)
+			}
+		})
+	}
+}
+
 func TestState_String(t *testing.T) {
 	for s, w := range map[State]string{Unknown: "", None: "none", Partial: "partial", Full: "full"} {
 		if s.String() != w {
