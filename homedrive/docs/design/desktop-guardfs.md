@@ -1,9 +1,15 @@
-# Desktop mode D2: bounded remote calls in `GuardFs` (design, proposed)
+# Desktop mode D2: bounded remote calls in `GuardFs` (design, revision 2)
 
 Issue #177, phase D2 of [`desktop-mode.md`](desktop-mode.md) section 11. Builds on the
-`GuardFs` skeleton of [`desktop-conflicts.md`](desktop-conflicts.md) (D4, child C2) and
-adds the scope accepted on 2026-12-03 in
+`GuardFs` skeleton of [`desktop-conflicts.md`](desktop-conflicts.md) (D4, as merged:
+child C2, #245) and adds the scope accepted on 2026-12-03 in
 [`nautilus-extension.md`](nautilus-extension.md) Q13.
+
+Revision 2 (2026-12-06) applies the design review: a narrower error classifier, the probe
+slot no longer held by uploads, alignment with the merged D4 design (copy then update by
+ID, identical-copy reuse, no change-feed setter in D4, `PutUnchecked` on `g.remote`),
+cleanup of late `Open` results, the rename-destination hazard, a throttling rule for the
+breaker, and the reviewer's principal decisions (section 12).
 
 There is no `docs/architecture/ARCHITECTURE.md`. The architecture references are
 `homedrive/PLAN.md`, `desktop-mode.md` and the two design documents above. This document
@@ -21,7 +27,7 @@ seconds when Drive is unreachable, so the caller gets `EIO` instead of hanging f
 minutes, while cached content and listed directories keep working. Also add four
 observability features on the same seam: per-path transfer errors (`IssueTable`),
 remote-change records in the change feed, deletion records, and Drive reachability in
-`/v1/mount`.
+`/v1/mount`. Settle the `.Trash-<uid>` question of desktop-mode.md section 8.8.
 
 ## 2. Goals and non-goals
 
@@ -29,30 +35,31 @@ Goals:
 
 - G1. A FUSE operation that needs Drive (uncached read, listing an unlisted directory,
   `mkdir`, rename, delete, `stat` of an unknown name) fails with `EIO` within
-  `remote.call_timeout` (default 10 s) when Drive is unreachable. Once the agent knows
+  `remote.call_timeout` (default **5 s**) when Drive is unreachable. Once the agent knows
   Drive is unreachable, it fails in under 100 ms.
 - G2. Cached reads, listed directories, creates and appends keep their trial timings
   (0.014-0.058 s) when Drive is unreachable.
 - G3. Large downloads and uploads are never cut by a total-time deadline, only by lack of
   progress.
 - G4. A dirty upload that fails while Drive is unreachable keeps being retried by the
-  VFS write-back; nothing in D2 turns it into a permanent failure.
+  VFS write-back, and is uploaded once Drive is back even if nobody touches the mount.
 - G5. Abandoned remote calls do not accumulate: their number is capped.
 - G6. The four Q13 additions: `IssueTable` (`transfer_errors`), the `ChangeNotify` tee
   plus `pins.Service.NotifyChange` (`remote_changes`), `Remove`/`Rmdir` records, and
   `drive.reachable` (`drive_reachable`).
-- G7. Settle the `.Trash-<uid>` question of section 8.8 of desktop-mode.md.
+- G7. The `.Trash-<uid>` question, as #177 states it: measure, then guard only if needed.
 
 Non-goals:
 
 - **Faster upload resume after reconnection.** The trial saw queued uploads wait up to
-  5 min for their own backoff timer. Kicking the write-back queue when Drive comes back
-  would be nice, and section 12 Q5 proposes a cheap way, but it is not D2's acceptance.
+  5 min for their own backoff timer. Section 13 Q3 proposes a cheap way; it is not D2's
+  acceptance.
+- **Prometheus metrics** for timeouts and reachability (principal decision; #177 does not
+  ask for them). slog lines and `/v1/mount` carry the information.
 - **An offline mode** (desktop-mode.md section 8.4 decision): no queueing of `mkdir`,
   rename or delete.
 - **Bounding a download that stalls after its first byte to a few seconds.** That wait
-  happens inside rclone's VFS downloader, above `GuardFs` (section 4.4). D2 bounds it to
-  about `idle_timeout` + 55 s, not to `call_timeout`.
+  happens inside rclone's VFS downloader, above `GuardFs` (section 4.4).
 - **Changing rclone.** No upstream patch, no fork.
 - **NAS mode.** Nothing here runs in or changes NAS mode.
 
@@ -60,9 +67,9 @@ Non-goals:
 
 | Driver | Scenario |
 |---|---|
-| Responsiveness | Wi-Fi drops while GNOME Files is open. The user opens a never-listed folder: Files shows an error within 10 s, and every other uncached access in the next seconds fails in under 100 ms. Cached files still open in under 0.1 s. |
+| Responsiveness | Wi-Fi drops while GNOME Files is open. The user opens a never-listed folder: Files shows an error within 5 s, and every other uncached access in the next seconds fails in under 100 ms. Cached files still open in under 0.1 s. |
 | Bounded resources (AGENTS.md "Target hardware") | Drive is unreachable for 6 h with a file manager polling the mount. Goroutines left behind by timed-out calls never exceed 16; resident memory grows by under 1 MiB; idle CPU stays near zero. |
-| Data safety | A 2 GiB file written while offline is uploaded once Drive is back, whatever its upload time, and D4's conflict check still runs on it. |
+| Data safety | A 2 GiB file written while offline is uploaded once Drive is back, whatever its upload time; D4's conflict check still runs on it; a rename during an outage never creates a duplicate name on Drive. |
 | Testability | A test with a fake `fs.Fs` that never answers proves the `EIO`-class error within the configured limit, using an injected clock, without Google and without FUSE. |
 
 ## 4. Where the 150-543 s went
@@ -78,7 +85,7 @@ offline about 6 h.
 ### 4.2 Conclusion
 
 **The flags could not bound the hang, because no time was spent where they apply.**
-`ConnectTimeout` bounds the dial and the TLS handshake, `Timeout` bounds waiting for
+`ConnectTimeout` bounds the dial and the TLS handshake. `Timeout` bounds waiting for
 response headers and any read or write stall on an open connection (verified:
 `fs/fshttp/dialer.go` `NewDialer` lines 30-33, `fs/fshttp/http.go` `NewTransportCustom`
 lines 237-238). A refused connection fails in microseconds, so neither ever fired
@@ -115,21 +122,20 @@ no context deadline:
    and listing an unlisted folder resolve the path through the Drive backend's directory
    cache (one paced `files.list` per unknown component) before the operation itself.
    Each call pays point 1, so one operation adds up several 16-17 s waits. The longest
-   wait, rename at 543 s, is also the operation with the most calls.
+   wait, rename at 543 s, is also the operation with the most calls (`vfs/file.go`
+   line 261 does a `NewObject` before the move).
 4. **Not the FUSE layer, DNS or the VFS directory cache** (verified for the VFS and
    mount2, *inferred* for DNS). `vfs/dir.go` `Dir.Mkdir` (line 1108), `Dir.Remove`
    (line 1140), `Dir.Rename` (line 1259, `operations.DirMove`), `vfs/file.go` rename
-   (line 262, `operations.Move`) and delete (line 682) each call the `Fs` once, with
-   the VFS's own context and no retry loop. FUSE has no request timeout and does not
-   retry an `EIO`. The proxy was local, so no DNS lookup could hang.
+   (lines 261-262) and delete (line 682) call the `Fs` with the VFS's own context and no
+   retry loop. FUSE has no request timeout and does not retry an `EIO`. The proxy was
+   local, so no DNS lookup could hang.
 
 **Not established: the exact split for each measured operation.** It depends on how many
 other callers held pacer slots at that moment (four dirty uploads were retrying, plus
 the change poll), and the trial did not log at debug level. It does not change the
-design: section 5.2 bounds the caller whichever loop the time is spent in. To have the
-numbers anyway, run measurement **M1** (section 10) once C3 lands. It replays the trial
-under desktop mode with `GuardFs` logging per call, then reads the rclone debug lines
-`pacer: low level retry` and `Token refresh failed try`.
+design: section 5.2 bounds the caller whichever loop the time is spent in. Measurement
+**M1** (section 10) gives the numbers.
 
 ### 4.3 "Less than a wrapper" does not work
 
@@ -142,7 +148,7 @@ do not:
 - the 5-try token loop and its 1 s sleeps are constants in `oauthutil.go`;
 - neither waits on a context.
 
-Options are still part of the fix (section 5.5): they shorten what an abandoned call
+Options are still part of the fix (section 5.6): they shorten what an abandoned call
 costs. But the wait has to be cut where the VFS calls the `Fs`, which is `GuardFs`.
 
 ### 4.4 Where a wrapper cannot reach
@@ -158,22 +164,23 @@ the connection's idle timeout. Then the waiting read is released only when
 `errorCount > maxErrorCount` (10). A background kicker adds one restart attempt every
 5 s (lines 27-30 and 412-445). That is about `idle_timeout` + 55 s, inside rclone, and
 `GuardFs` cannot shorten it. With the breaker of section 5.3, each restart fails at once,
-so it stays at about 55 s. This is the residual case named in the non-goals.
+so it stays at about 55 s.
 
 ## 5. Proposed design
 
 ### 5.1 Fit
 
-**Fit: this slots into the increment D4 already builds.** D4's child C2 creates
-`GuardFs` between `vfs.New` and the Drive `fs.Fs`. Every `GuardFs` method calls the
-backend through one field, `g.remote`, and D4 section 5 reserves that field for D2. D2
-replaces it with a **deadline-bounded decorator** (`boundedFs`). D4's own extra calls
-(`NewObject`, `List`, `Move`, `PutUnchecked`) then inherit the bounds without changing
-D4's code paths. No new architectural piece is needed beyond what desktop-mode.md
-section 8.1 drew ("short remote timeouts: EIO instead of minute-long hangs").
+**Fit: this slots into the increment D4 builds.** D4's child C2 (#245) creates `GuardFs`
+between `vfs.New` and the Drive `fs.Fs`. Every `GuardFs` method calls the backend through
+one field, `g.remote`, and D4 section 5 reserves that field for D2. D2 replaces it with a
+**deadline-bounded decorator** (`boundedFs`). D4's own extra calls then inherit the
+bounds without changing D4's code paths: `NewObject`, `List`, server-side `Copy`,
+`Update` and `SetModTime` by ID, `PutUnchecked`. No new architectural piece is needed
+beyond what desktop-mode.md section 8.1 drew ("short remote timeouts: EIO instead of
+minute-long hangs").
 
 ```
-mount2 → vfs.VFS → GuardFs (D4: conflicts; D2: IssueTable, tee, records, trash guard)
+mount2 → vfs.VFS → GuardFs (D4: conflicts; D2: IssueTable, tee, records, rename guard)
                      │ g.remote
                      ▼
                    boundedFs (D2: deadlines, breaker, reachability)  ──▶ drive fs.Fs
@@ -181,132 +188,230 @@ mount2 → vfs.VFS → GuardFs (D4: conflicts; D2: IssueTable, tee, records, tra
 
 ### 5.2 `boundedFs`: one helper bounds every call
 
-`boundedFs` implements `fs.Fs` and, through rclone's wrapper idiom
-`(&fs.Features{…}).Fill(ctx, b).Mask(ctx, inner)`, exactly the optional features
-`GuardFs` exposes (D4 section 6.2: `Mover`, `DirMover`, `Copier`, `Purger`,
-`ChangeNotifier`, `DirCacheFlusher`, `Abouter`, `ListRer`, plus `ListPer`, which Drive
-implements, `drive.go` line 2023). Objects it returns are `boundedObject`, which bounds
-`Open`, `Update`, `Remove` and `SetModTime`. `Move` and `Copy` unwrap `boundedObject` before
-calling Drive, for the same type-assertion reason D4 gives (`drive.go` lines 3087 and
-2842).
+**Interface.** `boundedFs` implements `fs.Fs` and, through rclone's wrapper idiom
+`(&fs.Features{…}).Fill(ctx, b).Mask(ctx, inner)`, these features:
+
+- the ones `GuardFs` exposes (D4 section 6.2): `Mover`, `DirMover`, `Copier`, `Purger`,
+  `ChangeNotifier`, `DirCacheFlusher`, `Abouter`, `ListRer`, `Shutdowner` and
+  `CleanUpper`;
+- `ListPer`, which Drive implements (`drive.go` line 2023);
+- **`PutUncheckeder`**, because D4 section 6.5.2 calls `PutUnchecked` on `g.remote` to
+  upload a remote-newer copy. `GuardFs` itself still must not expose it (D4's bypass
+  rule), and `boundedFs` is never handed to the VFS, so this opens no bypass.
+
+Objects it returns are `boundedObject`, which bounds `Open`, `Update`, `Remove` and
+`SetModTime`, and forwards `ID()` and `MimeType()`. `Move` and `Copy` unwrap
+`boundedObject` before calling Drive, for the type-assertion reason D4 gives
+(`drive.go` lines 3087 and 2842). `Shutdown` and `DirCacheFlush` are local and pass
+through unbounded; `CleanUp` is a metadata call.
 
 Every method goes through one helper:
 
 ```go
 // call runs fn on its own goroutine and returns its result, or a timeout
-// error once d passes without completion. On timeout the inner call is
-// cancelled and abandoned: it ends on its own, and its late result still
-// updates reachability (5.3).
+// error once d passes without completion. If the caller's ctx ends first,
+// call returns ctx.Err() itself, unwrapped. On timeout the inner call is
+// cancelled and abandoned: it ends on its own, its late result still updates
+// reachability (5.3), and a late resource (an Open's ReadCloser) is closed.
 func (b *boundedFs) call(ctx context.Context, op opKind, path string,
 	d time.Duration, fn func(ctx context.Context) error) error
 ```
 
-- **Why a goroutine and not just `context.WithTimeout`.** rclone does honour
-  cancellation in two places (verified): the HTTP request carries the context, and
-  drive's `shouldRetry` stops retrying on a context error (`drive.go` line 942). The
-  pacer token wait and the OAuth refresh lock (section 4.2) do not. A cancelled caller
-  would still sit in `beginCall` for up to 17 s per queued call. The goroutine lets the
-  caller return on time.
-- **What happens to the abandoned call** *(inferred from the cited code)*. Its context is
-  cancelled. It may still wait for its pacer token, or for the token lock, for up to
-  about 17 s plus the queue ahead of it. Then the request fails immediately on the
-  cancelled context, `shouldRetry` returns `retry = false`, and `endCall` **resets** the
-  pacer's `ConsecutiveRetries` (pacer.go lines 197-203). So a cancelled call also brings
-  the pacer back to no sleep, which helps recovery. A mutating call (`Mkdir`, `Move`,
-  `Remove`) whose request was already sent before the deadline may still be applied on
-  Drive after the caller got `EIO`. Section 7 covers this.
-- **Cap.** At most `maxAbandoned = 16` abandoned calls may be alive at a time. Above
-  that, `call` fails at once with `ErrDriveUnreachable` and does not start a goroutine.
-  Each one costs a goroutine stack and one HTTP request state, a few tens of KiB at most
-  *(inferred)*, so under 1 MiB in total. With the breaker, the cap is rarely reached.
-- **Callbacks after the deadline.** `ListP` and `ListR` deliver entries through a
-  callback. After a timeout, the inner call can still invoke it. `call` passes the inner
-  call a guarded callback that drops entries once the caller has returned (a mutex and an
-  `abandoned` flag), so the VFS never receives entries from a call that already failed.
+**Why a goroutine and not just `context.WithTimeout`.** rclone does honour cancellation
+in two places (verified): the HTTP request carries the context, and drive's
+`shouldRetry` stops retrying on a context error (`drive.go` line 942). The pacer token
+wait and the OAuth refresh lock (section 4.2) do not. A cancelled caller would still sit
+in `beginCall` for up to 17 s per queued call. The goroutine lets the caller return on
+time.
+
+**The caller's own cancellation.** If the caller's `ctx` is done before the deadline,
+`call` returns `ctx.Err()` unwrapped (`context.Canceled` or `DeadlineExceeded`) and the
+breaker ignores it. This matters for uploads: `vfscache/writeback/writeback.go`
+`_cancelUpload` (line 393) cancels an upload when the file is written again, and
+`upload` (lines 365-377) treats `context.Canceled` as "retry in 5 s, reset the backoff".
+That must keep working, and it must not count as Drive being unreachable.
+
+**What happens to the abandoned call** *(inferred from the cited code)*:
+
+- Its context is cancelled. It may still wait for its pacer token, or for the token
+  lock, for up to about 17 s plus the queue ahead of it (or about 30 s behind the token
+  lock, section 5.3).
+- Then the request fails immediately on the cancelled context, `shouldRetry` returns
+  `retry = false`, and `endCall` **resets** the pacer's `ConsecutiveRetries` (pacer.go
+  lines 197-203). So a cancelled call also brings the pacer back to no sleep, which
+  helps recovery. A version-pinned test pins the pacer half of this (section 10).
+- If it completes successfully after all, its result is discarded. Resources are
+  released: a late `Open` closes its `ReadCloser`, and a late `ListP` or `ListR` has its
+  entries dropped. The callback passed to the inner call checks an `abandoned` flag under
+  a mutex, so the VFS never receives entries from a call that already failed.
+- A mutating call (`Mkdir`, `Move`, `Remove`) whose request was already sent before the
+  deadline may still be applied on Drive after the caller got `EIO` (section 7).
+
+**Cap.** At most `maxAbandoned = 16` abandoned calls may be alive at a time. Above that,
+`call` fails at once with `ErrDriveUnreachable` and does not start a goroutine. Each one
+costs a goroutine stack and one HTTP request state, a few tens of KiB at most
+*(inferred)*, so under 1 MiB in total. With the breaker, the cap is rarely reached.
 
 **Deadlines by operation class:**
 
 | Class | Methods | Bound |
 |---|---|---|
-| metadata | `NewObject`, `Mkdir`, `Rmdir`, `Move`, `DirMove`, `Copy` (server-side), `Purge`, `About`, `Object.Remove`, `Object.SetModTime`, `DirCacheFlush` (local, not bounded) | `call_timeout` for the whole call |
-| listing | `List`, `ListP`, `ListR` | `call_timeout` to the first batch, then `call_timeout` **between** batches (the timer is reset on each callback). `List` is implemented on top of the inner `ListP` when present, so a 10,000-entry folder (about ten pages) is never cut mid-way while pages keep arriving. |
-| download | `Object.Open` | `call_timeout` to the return of `Open` (time to first byte). After that, the context stays alive until the returned `ReadCloser` is closed. Stalls mid-stream are bounded by `idle_timeout` at the connection (5.5). |
-| upload | `Put`, `Object.Update` (D4's `PutUnchecked` too) | **no total deadline**. Only the breaker applies before the call starts, plus `idle_timeout` on the connection. Uploads have no FUSE caller waiting on them: in cache mode `full` the VFS uploads from its write-back queue after the file is closed *(inferred from the trial: create and append took 0.014 s)*. |
-| background | `ChangeNotify` | not wrapped. The Drive backend runs its own poll goroutine (`drive.go` lines 3247-3289). `boundedFs` only passes it through, and `GuardFs`'s relay sees its results (5.6). |
+| metadata | `NewObject`, `Mkdir`, `Rmdir`, `Move`, `DirMove`, `Copy` (server-side), `Purge`, `About`, `CleanUp`, `Object.Remove`, `Object.SetModTime` | `call_timeout` for the whole call |
+| listing | `List`, `ListP`, `ListR` | `call_timeout` to the first batch, then `call_timeout` **between** batches (the timer is reset on each callback). `List` is implemented on top of the inner `ListP`, so a 10,000-entry folder (about ten pages) is never cut while pages keep arriving. |
+| download | `Object.Open` | `call_timeout` until `Open` returns (time to first byte). After that, the context stays alive until the returned `ReadCloser` is closed. Stalls mid-stream are bounded by `idle_timeout` at the connection (5.6). |
+| upload | `Put`, `PutUnchecked`, `Object.Update` | **no total deadline**. The breaker applies before the call starts (5.3), plus `idle_timeout` on the connection. Uploads have no FUSE caller waiting: in cache mode `full` the VFS uploads from its write-back queue after the file is closed *(inferred from the trial: create and append took 0.014 s)*. |
+| background | `ChangeNotify` | not wrapped. The Drive backend runs its own poll goroutine (`drive.go` lines 3247-3289). `boundedFs` passes it through, and `GuardFs`'s relay sees its results (5.7). |
+| local | `Shutdown`, `DirCacheFlush`, `Name`, `Root`, `String`, `Precision`, `Hashes`, `Features` | not bounded, forwarded |
 
-D4's conflict-check calls inside `Put`/`Update` (`NewObject`, `List`, `Move`) are
-metadata calls on `g.remote`, so each gets `call_timeout`. A deadline between D4's move
-and its upload is the half-state D4 section 6.7 already handles with its in-progress
-record.
+**Interaction with D4 (as merged):**
+
+- D4's conflict-check calls inside `Put`/`Update` (`NewObject(P)`, the `List(parent)` used
+  for naming) are metadata or listing calls, so each gets `call_timeout`.
+- Local newer is a server-side `Copy` to `.old.<N>`, then `Update` of `P` by ID (D4
+  6.5.1). A timeout after the copy leaves the item dirty. The write-back retries, and the
+  retry finds the copy by size and MD5 and reuses it (D4 6.6, identical-copy reuse). No
+  in-progress record is involved.
+- **Large files.** A server-side `Copy` of a large file can take longer than 5 s
+  *(inferred: Drive copies synchronously)*. It then times out from `GuardFs`'s point of
+  view while Drive finishes it. The retry converges through copy reuse. If the retry
+  lists the folder before the late copy appears, it can make one more copy; each
+  write-back backoff step makes that less likely. Accepted; section 12 lists a longer
+  bound for `Copy` as the alternative.
 
 ### 5.3 Breaker and reachability
 
 A timeout alone gives `EIO` in `call_timeout` **per call**. A file manager makes many
 calls, and each would wait the full timeout and leave an abandoned goroutine. A small
-breaker turns "Drive is unreachable" into fast failures:
+breaker turns "Drive is unreachable" into fast failures.
 
-- **Classifier** (`isUnreachable(err)`, standard library only, no `fserrors` because it is
-  not on the allow-list): our own `ErrRemoteTimeout`; `errors.As` a `net.Error` (dial,
-  DNS, TLS handshake and response-header timeouts all are); `errors.Is` one of
-  `ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `ECONNRESET`, `ETIMEDOUT`. Any other
-  error, such as a Google API error with an HTTP status, means **Drive answered**, so it
-  counts as reachable. *Inferred:* an OAuth refresh failure keeps its `*url.Error` chain
-  through `oauthutil`'s `%w`. If it does not, those failures count as "reachable", which
-  is wrong for `drive.reachable` but harmless for the bound. C2's test table includes
-  the error shapes, and M1 checks the real one.
-- **States.** *Reachable*: every call goes through. *Unreachable*, entered on an
-  unreachable-class result: calls fail at once with `ErrDriveUnreachable`, except one
-  **probe**. The first call after `probe_interval` (5 s) since the last probe, with no
-  other probe in flight, goes through with its normal bound. Any reachable-class result
-  closes the breaker, whether it comes from a probe, an upload or an abandoned call
-  that finishes late.
-- **No synthetic traffic.** Probes are real user or write-back calls. When nobody uses
-  the mount, nothing is sent. This keeps the "no connectivity probe" rule of section 8.4
-  of desktop-mode.md in spirit; section 9 names it as a bend.
-- **Recovery time** *(inferred)*. The pacer may still hold a 16-17 s sleep when Drive
-  comes back, so the first probe can time out without having sent anything. Its
-  cancellation resets the pacer (5.2), and the next probe 5 s later goes through. So
-  recovery takes at most about `call_timeout` + `probe_interval` + 17 s after the network
-  returns, and is usually immediate.
-- **Reachability** (G6) is the breaker's state. It updates `last_ok` on any
-  reachable-class result and `last_error` on any unreachable-class one.
-  `boundedFs` implements `control.MountContributor`:
-  - `Features()` returns `drive_reachable`;
-  - `ContributeMount` fills `doc.Drive` (`control/mountdoc.go` `DriveDoc`, verified):
-    `reachable` stays `null` until the first remote call completes, `last_ok` and
-    `last_error` are RFC 3339 UTC times (section 12, Q3).
-  On every change of state it emits `feed.Emit("", feed.KindMount)`, so the extension
-  redraws "Drive unreachable" at once. Each change of state also logs one slog line at
-  INFO (`op=drive_reachable`, `reachable`, `cause`). The same is not logged per call, so
-  a 6 h outage does not flood the journal.
+**Classifier** (`classify(ctx, err)`, standard library only: `fs/fserrors` is not on the
+allow-list). Rules apply in order, and the first match wins:
+
+| # | Condition | Class |
+|---|---|---|
+| 1 | `err == nil` | reachable |
+| 2 | the caller's `ctx.Err() != nil`, or `errors.Is(err, context.Canceled)` | neutral (no state change) |
+| 3 | `errors.Is(err, ErrRemoteTimeout)` (our own deadline) | unreachable, unless rule M3 below |
+| 4 | `errors.As` a `*net.OpError` or a `*net.DNSError` | unreachable |
+| 5 | `errors.As` a `net.Error` **with `Timeout() == true`** (dial, TLS handshake and response-header timeouts) | unreachable |
+| 6 | `errors.Is` one of `ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `ECONNRESET`, `ETIMEDOUT` | unreachable |
+| 7 | anything else, including Google API errors with an HTTP status | reachable (Drive or a local layer answered) |
+
+Two shapes would be misread by a plain `errors.As(err, &net.Error)`, so the test table
+includes both:
+
+- `net/http` wraps every transport error in `*url.Error`, which itself implements
+  `net.Error`. `*url.Error{Err: context.Canceled}` is what the write-back's
+  `_cancelUpload` produces; it is neutral by rule 2.
+- `invalid_grant` comes back from `oauthutil.maybeWrapOAuthError`, which rebuilds the
+  error with `%s` (line 313, verified), so the chain is lost. It arrives as a `*url.Error`
+  around a plain error, has no `Timeout()`, and falls to rule 7. A revoked token
+  therefore reads as reachable and gives `EIO`; it is not reported as "offline".
+
+*Inferred:* a network failure during an OAuth refresh keeps its chain
+(`"couldn't fetch token: %w"`, line 377), so rule 4 matches it. M1 checks this.
+
+**Rule M3, throttling is not an outage.** A timeout (rule 3) does not open the breaker if
+a reachable-class result was seen within the last `call_timeout`. A throttled Drive
+(`rateLimitExceeded`, pacer sleeping 8-16 s) keeps answering some calls, so it keeps the
+breaker closed; individual calls may still time out.
+
+**States:**
+
+- **Reachable**: every call goes through.
+- **Unreachable**, entered on an unreachable-class result: calls fail at once with
+  `ErrDriveUnreachable`, except one **probe**. The first metadata, listing or download
+  call after `probe_interval` (5 s) since the last probe, with no probe in flight,
+  goes through with its normal bound. Any reachable-class result closes the breaker,
+  whether it comes from a probe, an upload or an abandoned call that finishes late.
+- **The probe slot is never held longer than `call_timeout`**, whatever happens to the
+  call. A probe that times out is abandoned like any other call and releases the slot.
+- **Uploads never take the probe slot.** An unbounded upload could hold it for minutes
+  and keep the mount in `EIO` after Drive returns. When the breaker is open, an upload
+  first runs a bounded `NewObject` of its own path as the probe, if the slot is free and
+  the interval has passed. It proceeds only if that probe closes the breaker; otherwise
+  it fails with `ErrDriveUnreachable` and the write-back retries later. So a mount with
+  dirty files and no user activity still recovers at the next write-back retry (G4).
+  D4 already starts each guarded upload with `NewObject(P)`, but `boundedFs` does not
+  rely on that.
+
+**No synthetic traffic.** Probes are real user or write-back calls, or the single
+`NewObject` an upload needs anyway. When nobody uses the mount and nothing is dirty,
+nothing is sent. Section 9 names this as a bend of the "no connectivity probe" rule.
+
+**Recovery time.**
+
+- Refused connections (the trial), *inferred*: the pacer may still hold a 16-17 s sleep
+  when Drive comes back, so the first probe can time out without having sent anything.
+  Its cancellation resets the pacer (5.2), and the next probe 5 s later goes through.
+  That is at most about `call_timeout` + `probe_interval` + 17 s, and usually immediate.
+- **Dropped packets with an expired token: not established.** Each abandoned call can
+  hold the token lock for up to 5 × (`ConnectTimeout` + 1 s) = 30 s, the calls queue
+  behind it, and while the abandoned cap is full, probes are refused. Recovery should
+  follow the first successful refresh try, but the bound is not shown. M1 measures it
+  with a blackholing proxy and a token whose expiry is set in the past.
+
+**Reachability** (G6) is the breaker's state:
+
+- It updates `last_ok` on any reachable-class result and `last_error` on any
+  unreachable-class one.
+- `boundedFs` implements `control.MountContributor`. `Features()` returns
+  `drive_reachable`. `ContributeMount` fills `doc.Drive` (`control/mountdoc.go`
+  `DriveDoc`, verified): `reachable` stays `null` until the first remote call
+  completes, and `last_ok` and `last_error` are RFC 3339 UTC times (section 13, Q1).
+- On every change of state it emits `feed.Emit("", feed.KindMount)` (verified:
+  `feed.Emit` is nil-safe and non-blocking, `feed/feed.go` lines 94-117), and logs one
+  slog line at INFO (`op=drive_reachable`, `reachable`, `cause`). It does not log per
+  failed call, so a 6 h outage does not flood the journal.
 - **Staleness.** With an idle mount, `reachable` reflects the last call, which may be
-  old. `last_ok` and `last_error` let a client see that. D5's quota refresh (every
-  5 min, nautilus-extension.md section 6.6.2), if it calls `About` through `GuardFs`,
-  keeps the value fresh at no extra cost *(inferred; D5 wiring decides)*.
+  old; `last_ok` and `last_error` let a client see that. If D5's quota refresh calls
+  `About` through `GuardFs`, it keeps the value fresh at no extra cost *(inferred)*.
 
 ### 5.4 From an `fs` error to `EIO` (verified)
 
 `boundedFs` returns `fmt.Errorf("%w: %s %q: no answer within %s", ErrRemoteTimeout, op,
-path, d)` or `ErrDriveUnreachable` wrapped the same way. Both sentinels are package
+path, d)`, or `ErrDriveUnreachable` wrapped the same way. Both sentinels are package
 errors (`Err` prefix, `errors.Is`). The VFS passes `Fs` errors up unchanged on these
-paths (`Dir.Mkdir`, `Dir.Remove`, `Dir.Rename`, `File` rename and delete, the downloader
-open). `cmd/mount2/fs.go` `translateError` (lines 109-141) calls `fserrors.Cause` and maps
-only the `vfs.E*` values and `fs.ErrorObjectNotFound`, `ErrorDirNotFound`, `ErrorDirExists`,
-`ErrorPermissionDenied` and `ErrorNotImplemented`. Anything else becomes `syscall.EIO`.
-Two rules follow:
+paths: `Dir.Mkdir`, `Dir.Remove`, `Dir.Rename`, `File` rename and delete, and the
+downloader open. `cmd/mount2/fs.go` `translateError` (lines 109-141) calls
+`fserrors.Cause` and maps only the `vfs.E*` values and `fs.ErrorObjectNotFound`,
+`ErrorDirNotFound`, `ErrorDirExists`, `ErrorPermissionDenied` and `ErrorNotImplemented`.
+Anything else becomes `syscall.EIO`. Two rules follow:
 
-- the sentinels must **not** wrap `context.Canceled`. `vfscache/writeback/writeback.go`
-  `upload` (lines 365-377) treats `Canceled` as "retry in 5 s and reset the backoff",
-  which would make every dirty item retry every 5 s for the whole outage. They must
-  not wrap `fs.Error*` either, or a timeout could become `ENOENT`;
+- the sentinels must not wrap `context.Canceled` (the write-back would retry every 5 s
+  for the whole outage, 5.2) and must not wrap any `fs.Error*`, or a timeout could become
+  `ENOENT`;
 - an error that Drive actually returned (not found, permission) passes through
   unchanged and keeps its errno.
 
-`ENOENT` from a timed-out `NewObject` is the dangerous case: the VFS could believe a
-file is gone. Returning `ErrRemoteTimeout` instead of `fs.ErrorObjectNotFound` avoids it.
-The C3 integration test checks it (section 10).
+### 5.5 The rename-destination hazard
 
-### 5.5 rclone options for the desktop process
+`vfs/file.go` line 261 (verified) discards the error of `NewObject(newPath)`:
+
+```go
+dstOverwritten, _ := d.Fs().NewObject(ctx, newPath)
+newObject, err = operations.Move(ctx, d.Fs(), dstOverwritten, newPath, o)
+```
+
+If that lookup times out, `operations.Move` believes the destination is absent and skips
+deleting it. Drive allows two files with one name, so the move would create a duplicate.
+That is likely while the breaker stays closed: rule M3 under throttling, or the first
+call of an outage.
+
+**Mitigation (chosen): an "unknown destination" set in `boundedFs`.**
+
+- When `NewObject(p)` ends with an unreachable-class or timeout error, `p` is added with
+  the current time.
+- `Move(src, p)` and `Copy(src, p)` to a path in the set fail with `ErrDriveUnreachable`
+  (`EIO`).
+- An entry is removed by a successful `NewObject(p)` (found or not found) and expires
+  after 2 × `call_timeout`. The set is capped at 64 entries, oldest dropped.
+- Cost: a map and a mutex, no extra Drive call.
+
+The alternative, a fresh `NewObject` before every `Move`, is in section 12. An
+integration test covers the case (section 10).
+
+### 5.6 rclone options for the desktop process
 
 `prepareRclone` (`mounter_rclone.go`) already sets rclone's process-global options for
 desktop mode only. D2 adds, through `fs.GetConfig(ctx)` after `GlobalOptionsInit`:
@@ -318,85 +423,103 @@ desktop mode only. D2 adds, through `fs.GetConfig(ctx)` after `GlobalOptionsInit
 | `LowLevelRetries` | 10 | 3 | keeps retries on Google rate limits (`rateLimitExceeded`, 5xx) but caps an upload try at 9 attempts instead of 100 |
 
 D1 today runs with rclone's defaults, so its hang would be longer than the trial's
-*(inferred)*. These three values are worth landing first (child C1), independently of
-the wrapper.
+*(inferred)*. These values can land first (child C1), independently of the wrapper.
 
-### 5.6 The Q13 additions in `GuardFs`
+### 5.7 The Q13 additions in `GuardFs`
 
-**`IssueTable`** (new file `issues.go`, type in `internal/desktop`):
+**`IssueTable`** (new file `issues.go` in `internal/desktop`):
 
-- `Record(path, code, op string, err error)`, `Clear(path)`,
+- API: `Record(path, code, op string, err error)`, `Clear(path)` and
   `Lookup(path) (Issue, bool)`. `Issue` holds `{Code, Op, Since, Tries, Message}`.
-- LRU of 1,000 paths (`container/list` plus a map, mutex-guarded); the oldest entry is
-  dropped. `Since` is the first failure of the current streak, `Tries` counts
+- Storage: an LRU of 1,000 paths (`container/list` plus a map, mutex-guarded); the oldest
+  entry is dropped. `Since` is the first failure of the current streak, `Tries` counts
   consecutive failures.
-- `Message` is `err.Error()` with URL query strings removed, cut at 256 bytes on a UTF-8
+- `Message`: `err.Error()` with URL query strings removed, cut at 256 bytes on a UTF-8
   boundary. It never contains file content (AGENTS.md). Drive error text can contain
   file IDs; the message is served only over the per-user socket (nautilus-extension.md
   section 6.6.1).
-- Wired as D4 planned: a wrapper around D4's `Put`/`guardObject.Update` bodies records
-  `upload_failed` (op `upload`) or clears; `guardObject.Open` records `download_failed`
-  (op `download`) or clears. A successful `Move` or `Remove` clears the source path.
+- Wiring, as D4 planned, in a wrapper around D4's `Put` and `guardObject.Update` bodies
+  and `guardObject.Open`:
+  - a failed upload records `upload_failed` (op `upload`), a successful one clears;
+  - a failed `Open` records `download_failed` (op `download`), a successful one clears;
+  - a successful `Move` or `Remove` clears the source path.
+- **Not recorded** (principal decision): an `Open` refused at once with
+  `ErrDriveUnreachable`, and a caller cancellation (classifier rule 2). During an
+  outage, every uncached access would otherwise create an entry and a feed record.
+  `drive.reachable` already says why.
 - Exposed in `POST /v1/status` through a new optional `status.IssueSource` (one method,
   `Issue(path) (status.Issue, bool)`). Merge rule in `memItem`: when the queue snapshot
   says `upload_retrying`, the code stays `upload_retrying` with the snapshot's `tries`,
   and `since` and `message` come from the table. Otherwise the table's entry is shown
-  as is. Feature token `transfer_errors` is reported by the source.
-- On each `Record` or `Clear`, emit `feed.Emit(path, feed.KindItem)` (the "immediate
-  (`item`)" freshness of nautilus-extension.md section 6.7).
+  as is. The source reports feature token `transfer_errors`.
+- Each `Record` or `Clear` that changes the table emits `feed.Emit(path, KindItem)`.
 
-**`ChangeNotify` tee** (D4's `notifyRelay`, `guardnotify.go`). The relay function
-becomes, in this order:
+**Feed and pin setters (D2 adds them).** D4 has no change-feed setter (its principal
+decision P2: no feed records for conflict copies). D2 adds
+`GuardFs.SetFeed(*feed.Feed)` and `GuardFs.SetPins(changeNotifier)`.
+`changeNotifier` is a one-method interface that `pins.Service` satisfies. `run.go`
+calls them after `installFeed` and after the pin service starts. Before that, the sinks
+are nil and skipped.
 
-1. `feed.Emit(path, feed.KindItem)`;
-2. `pins.NotifyChange(path)`, through a one-method interface (`pins.Service` satisfies
-   it; nil before D5 wiring);
+**`ChangeNotify` tee** (D4's `notifyRelay`, `guardnotify.go`). The relay function handed to
+the inner `ChangeNotify` becomes, in this order:
+
+1. `feed.Emit(path, kind)`, where `kind` is `KindSubtree` for `fs.EntryDirectory` and
+   `KindItem` otherwise (both verified in `feed/ring.go`);
+2. `pins.NotifyChange(path)`;
 3. the stored VFS callback, unchanged.
 
-All three are non-blocking (verified for `NotifyChange`: `pins/pinner.go` lines 137-145;
-`feed.Emit` takes a mutex and appends). The feed and the pin service arrive after the
-mount through setters, as D4 section 6.8 does for the feed. Before that, step 1 or 2 is
-skipped. `Inject` from D4 (its own copies) goes through the same tee. Feature token
-`remote_changes`.
+All three are non-blocking (verified: `pins/pinner.go` lines 137-145, `feed/feed.go`
+lines 94-117). Feature token `remote_changes`.
 
-**`Remove` records.** On success, `guardObject.Remove` emits
-`feed.Emit(path, KindItem)`, `GuardFs.Rmdir` emits `feed.Emit(dir, KindItem)`, and
-`GuardFs.Purge` emits `feed.Emit(dir, KindSubtree)`. Failures record nothing in the feed.
-`Remove` errors go to `IssueTable` only if the maintainer wants a `delete_failed` code
-(not in the extension's code list today, so not proposed).
+**D4's `Inject` does not go through the tee.** `Inject` only invalidates the VFS listing
+for D4's own copies. Drive reports the same copy through the change poll, which the tee
+records. Teeing `Inject` too would double-record and would reverse D4's P2. So `Inject`
+keeps calling the stored VFS callback directly.
+
+**`Remove` records.** On success:
+
+- `guardObject.Remove` emits `feed.Emit(path, KindItem)`;
+- `GuardFs.Rmdir` and `GuardFs.Purge` emit `feed.Emit(dir, KindSubtree)`.
+
+Failures record nothing in the feed. No `delete_failed` issue code exists in the
+extension's list, so none is proposed.
 
 **Feature tokens.** `GuardFs` implements `control.MountContributor` for
-`transfer_errors` and `remote_changes`, each listed only when its sink (table or feed) is
-wired. `boundedFs` contributes `drive_reachable`.
+`transfer_errors` and `remote_changes`. Each is listed only when its sink (the table or
+the feed) is wired. `boundedFs` contributes `drive_reachable`.
 
-### 5.7 `.Trash-*` at the mount root (desktop-mode.md section 8.8)
+### 5.8 `.Trash-*` at the mount root (conditional, per #177)
 
-**Evidence.** No D1 measurement of "Move to Trash" exists in the repository's documents.
-desktop-mode.md lines 515-526 still say "to be measured in D1", and no other doc
-mentions it. I could not read the comments on #176 or PR #182 (no shell in this run).
-**The caller should check them.** If they contain a measurement, it decides this section.
+**Evidence so far.** No D1 measurement of "Move to Trash" exists in the repository's
+documents: desktop-mode.md lines 515-526 still say "to be measured in D1". This run could
+not read the #176 comments or PR #182.
 
-*Inferred* from GLib's documented trash rules (the freedesktop.org trash spec, also
-used by NAS mode, README.md lines 285-298): for a file not on the home filesystem, GLib
-uses `$topdir/.Trash/$uid` only if an admin created it with the sticky bit, else
-`$topdir/.Trash-$uid`, which it creates. On a FUSE mount, `$topdir` is the mount point.
-So "Move to Trash" in GNOME Files would likely create `.Trash-1000` **on Drive**. It
-would then move every trashed file there: still in quota, outside Drive's own trash, and
-visible to every other client.
+*Inferred* from the freedesktop.org trash rules GLib follows (also used by NAS mode,
+README.md lines 285-298): for a file outside the home filesystem, GLib uses
+`$topdir/.Trash/$uid` only if an admin created it with the sticky bit; otherwise it uses
+`$topdir/.Trash-$uid` and creates it. On a FUSE mount, `$topdir` is the mount point. If
+that happens here, every trashed file moves into a folder **on Drive**: still in quota,
+outside Drive's own trash, and visible to every other client.
 
-Two options:
+**Decision (principal):** honour #177's conditional.
 
-| | Measure first (M2) | Unconditional guard (proposed) |
-|---|---|---|
-| What | the maintainer runs M2 (section 10) on a D1 build, then the guard is built or the item closed | `GuardFs` hides `.Trash` and `.Trash-<digits>` in root listings, answers `fs.ErrorObjectNotFound`/`ErrorDirNotFound` for them, and refuses `Mkdir`, `Put`, `Move` and `DirMove` to those root names with `fs.ErrorPermissionDenied`, which mount2 maps to `EPERM` |
-| Cost | 10 min of manual testing; the guard waits on it | about 100 lines plus tests; a real Drive folder with those names at the mount root becomes invisible in the mount |
-| Risk | none | dead code if GLib does not create the folder |
-| Consistency | | the **same names NAS mode already excludes** (README.md line 294) |
-
-Recommended: the unconditional guard (child C6), plus M2 to confirm what the user then
-sees. The expected result is GLib failing to create the trash directory and Nautilus
-offering "Delete permanently", which deletes on Drive into **Drive's** trash
-(`use_trash`). This is section 12 Q2.
+1. **First, measurement M2 (child C0)** on an isolated instance (AGENTS.md "Live testing
+   on a dev host"; never the live agent's mount). Run `gio trash <file>` on a file in the
+   mount; it uses the same GLib code as GNOME Files' "Move to Trash". Record whether
+   `.Trash-<uid>` appears at the mount root on Drive, and what the command returns. Then
+   try again with the `x-gvfs-notrash` mount option passed through `mountlib` options.
+   Record whether `fusermount3` accepts it and whether GLib then refuses to trash on
+   the mount *(not established; this is what M2 settles)*.
+2. **If `.Trash-<uid>` is not created**, close the item on #177 with that evidence.
+3. **If it is created**, build the guard (child C8). The cheaper form wins:
+   - if `x-gvfs-notrash` works, add it to `mountOptions` (one line plus a test);
+   - otherwise `GuardFs` hides `.Trash` and `.Trash-<digits>` in root listings, answers
+     not-found for them, and refuses `Mkdir`, `Put`, `Move` and `DirMove` to those root
+     names with `fs.ErrorPermissionDenied`, which mount2 maps to `EPERM`. These are the
+     names NAS mode already excludes (README.md line 294). GLib then cannot create its
+     trash directory, and GNOME Files offers "Delete permanently", which goes to
+     Drive's trash (`use_trash`) *(inferred; M2 re-run confirms)*.
 
 ## 6. Alternatives considered
 
@@ -404,26 +527,26 @@ offering "Delete permanently", which deletes on Drive into **Drive's** trash
 the cheapest option, and the issue explicitly allows it. It loses on responsiveness: the
 pacer escalation and the OAuth loop (section 4.2) ignore every option and every
 context, so calls still wait 16 s or more each, and a multi-call rename still takes
-minutes. Section 4.3 has the evidence. The options are kept as a complement (5.5).
+minutes. Section 4.3 has the evidence. The options are kept as a complement (5.6).
 
-**A2. Per-call `context.WithTimeout` only, no goroutine.** This is simpler and creates no
-abandoned goroutines. The caller waits until rclone notices the cancellation, and
+**A2. Per-call `context.WithTimeout` only, no goroutine.** This is simpler and leaves no
+abandoned goroutines. But the caller waits until rclone notices the cancellation, and
 rclone notices only after the pacer token and the token lock. That brings back waits of
 17 s or more per queued call, and up to 30 s behind the OAuth lock. It loses on the
 responsiveness driver. Its strength, no extra goroutines, is mostly recovered by the
 cap and the breaker.
 
 **A3. A connectivity monitor** (periodic lightweight request, `EIO` for everything while
-it says "down"). This gives the most predictable UX and `drive.reachable` is always
-fresh. It contradicts the section 8.4 decision ("no connectivity probe") and costs
-traffic and wake-ups on an idle laptop. It also still needs per-call deadlines for the
-first calls after an outage starts. The breaker gets the same fast failure from real
-calls only.
+it says "down"). This gives the most predictable UX, and `drive.reachable` is always
+fresh. It contradicts the desktop-mode.md section 8.4 decision ("no connectivity
+probe"), costs traffic and wake-ups on an idle laptop, and still needs per-call
+deadlines for the first calls of an outage. The breaker gets the same fast failure from
+real calls only.
 
 **A4. Bound in the FUSE layer** (a timeout around each mount2 node operation). This would
 catch the downloader's 55 s residual too. But mount2 is rclone's package (`cmd/mount2`).
 Wrapping it means forking the node types, and an abandoned VFS operation would keep
-holding VFS locks, such as the directory mutex, so the next operation on the same
+holding VFS locks such as the directory mutex, so the next operation on the same
 directory would hang anyway. It loses on maintainability and gives a weaker guarantee.
 
 ## 7. Consequences
@@ -441,13 +564,16 @@ Worse:
 
 - **`EIO` does not prove "not applied".** A `mkdir`, rename or delete whose request
   reached Google before the deadline can still take effect. The VFS then catches up on
-  the next change poll. A user who retries `mkdir` may meet `EEXIST`. Drive allows
-  duplicate names, but the backend's path lookup before `Mkdir` normally finds the
-  first folder *(inferred)*.
-- **False `EIO` on a slow but working link.** A metadata call that legitimately takes
-  more than 10 s fails, for example when Google throttles hard enough that the pacer
-  sleeps 8-16 s between tries. The call is not retried by the VFS. The default leaves
-  margin above the trial's 1 s, and the value is configurable.
+  the next change poll. A user who retries `mkdir` may meet `EEXIST`. The duplicate-name
+  case of rename is closed by 5.5; a retried `mkdir` normally finds the first folder
+  through the backend's path lookup *(inferred)*.
+- **False `EIO` on a slow but working link.** With 5 s, a metadata call that
+  legitimately takes longer fails and is not retried by the VFS, for example when
+  Google throttles hard enough that the pacer sleeps 8-16 s between tries. Rule M3
+  keeps such moments from opening the breaker, but the single call still fails. The
+  trial's healthy timings (0.1-1 s) leave margin, and the value is configurable.
+- **Server-side copies of large files** during D4 resolutions may time out and converge
+  through copy reuse, occasionally with one extra `.old.<N>` copy (5.2).
 - One goroutine per remote call (microseconds each; negligible next to an HTTPS round
   trip) and up to 16 abandoned ones during an outage.
 
@@ -455,177 +581,246 @@ Harder to change later:
 
 - The class table (5.2) becomes the contract D4 and D5 rely on. A new `GuardFs` method
   must pick a class. The method-coverage test (section 10) enforces it.
-- An rclone upgrade can change the pacer, the token loop or `translateError`. The
-  version-pinned tests (section 10) catch the last one; the first two only change how
-  long abandoned calls live, not the caller's bound.
+- An rclone upgrade can change the pacer, the token loop, `vfs/file.go`'s rename, or
+  `translateError`. The version-pinned tests (section 10) catch the pacer reset and the
+  errno mapping. The others change how long abandoned calls live, not the caller's
+  bound.
 
 ## 8. Cross-cutting concerns
 
 - **Security.** No new listener, no new credential handling. Error messages in
   `IssueTable` lose their URL query strings and are capped at 256 B. They are served
-  only on the peer-checked Unix socket.
+  only on the peer-checked Unix socket. A revoked token is not mistaken for an outage
+  (classifier rule 7).
 - **Privacy.** Paths and error text stay local (socket, journal). Nothing new goes to
   MQTT in D2.
-- **Observability.** slog JSON: INFO on each reachability change, DEBUG per remote call
-  (`op`, `path`, `class`, `duration_ms`, `outcome`), WARN when the abandoned-call cap is
-  hit (rate-limited to one line per minute). Metrics through the control server's
-  `httpx.Metrics`: `homedrive_desktop_remote_timeouts_total`,
-  `homedrive_desktop_remote_abandoned` (gauge),
-  `homedrive_desktop_drive_reachable` (0/1).
-- **Failure modes.** A hanging Drive is bounded (5.2). Pile-up is capped (5.2). A late
-  success closes the breaker (5.3). A stall after the first byte waits about
-  `idle_timeout` + 55 s (4.4). Write-back keeps retrying (5.4). OAuth refresh failures
-  that are not network errors (`invalid_grant`) pass through as Drive errors, which is
-  `EIO` for the caller and reachable for the breaker, so they do not mask a revoked
-  token as "offline".
+- **Observability.** slog JSON only:
+  - INFO on each change of reachability;
+  - DEBUG per remote call (`op`, `path`, `class`, `duration_ms`, `outcome`);
+  - WARN when the abandoned-call cap is hit, at most one line per minute.
+  No Prometheus metrics in D2 (principal decision).
+- **Failure modes.**
+  - A hanging Drive is bounded (5.2), and pile-up is capped (5.2).
+  - A late success closes the breaker (5.3), and its resources are released.
+  - Uploads cannot pin the probe slot (5.3).
+  - A stall after the first byte waits about `idle_timeout` + 55 s (4.4).
+  - The write-back keeps retrying (5.4).
 - **Rollout and migration.** Desktop mode is pre-release, so there is no data migration.
   The cache layout is unchanged: `boundedFs` forwards `Name`, `Root`, `String`,
   `Precision` and `Hashes` like D4's `GuardFs`, so `fs.ConfigString` and fingerprints are
-  identical, and D4's test pins this. The new config keys are optional with defaults. To
-  turn bounding off for diagnosis, set `remote.call_timeout: 0`: the helper then calls
-  through directly (breaker and reachability still run).
+  identical, and D4's test pins this. The new config keys are optional with defaults.
+  To turn bounding off for diagnosis, set `remote.call_timeout: 0`: the helper then calls
+  through directly, while the breaker and reachability still run.
 - **NAS mode.** Not affected. All code is in `internal/desktop`, and the rclone options
   are set in `prepareRclone`, which only `homedrive mount` runs.
 
 ## 9. Impact on existing conventions
 
 - **desktop-mode.md section 8.4, "no connectivity probe".** Bent: the breaker sends no
-  traffic of its own, but it does keep a reachability state and fails calls from it. It
-  is a cache of the last result, not a probe. Called out here so the maintainer can
-  reject it (Q4).
+  traffic of its own, but it keeps a reachability state and fails calls from it, and an
+  upload under an open breaker makes one `NewObject` it would have made anyway. It is a
+  cache of the last result, not a monitor (section 13, Q2).
 - **desktop-mode.md section 8.4** says the bound comes from `GuardFs` "or" rclone
   options. This design uses both, and shows the options alone are not enough.
-- **rclone allow-list.** No new package. `boundedFs` uses `fs` (and `fs/hash`, which D4
-  proposes, for `Hashes`/`Hash`). It deliberately avoids `fs/fserrors`, `fs/list` and
-  `lib/pacer`: the classifier uses the standard library, and `List` is built on the
-  inner `ListP` with a local callback.
-- **Code conventions.** Files under 500 lines (section 11 sizes), slog JSON, `%w`,
-  `Err` sentinels, table-driven `TestXxx_Case`, fakes only.
-- **AGENTS.md "Target hardware".** Bounded goroutines (16), bounded table (1,000 ×
-  256 B, about 400 KiB worst case as nautilus-extension.md section 6.8 budgets), no
-  polling of its own.
+- **D4's bypass rule.** `boundedFs` exposes `PutUncheckeder`, which `GuardFs` must not.
+  It is safe because only `GuardFs` holds `boundedFs`, and the VFS never sees it. A test
+  asserts that `GuardFs.Features().PutUnchecked` stays nil.
+- **rclone allow-list.** No new package. `boundedFs` uses `fs` (and `fs/hash`, approved
+  with D4, for `Hashes`/`Hash`). It avoids `fs/fserrors`, `fs/list` and `lib/pacer`: the
+  classifier uses the standard library, and `List` is built on the inner `ListP` with a
+  local callback. Tests may import `lib/pacer` and `fs/fserrors`, which the CI grep
+  excludes.
+- **Code conventions.** Files under 500 lines, functions under 80 lines, slog JSON,
+  `%w`, `Err` sentinels, table-driven `TestXxx_Case`, fakes only.
+- **AGENTS.md "Target hardware".** Bounded goroutines (16), bounded tables (1,000 × 256 B
+  for issues, about 400 KiB worst case as nautilus-extension.md section 6.8 budgets;
+  64 entries for unknown destinations), no polling of its own.
 
 ## 10. Confirmation
 
-Unit tests (no Google, no FUSE, injected clock):
+**Unit tests** (no Google, no FUSE, injected clock; D4's `fakeDriveFs` from #245 gains hang
+and fail switches):
 
-- `TestBoundedCall_*` (table): fake inner that hangs, fails with each classifier error
-  shape, succeeds late, or succeeds. Expected: a timeout error at exactly
-  `call_timeout` on the fake clock, the classification, the abandoned count going up and
-  down, the cap returning `ErrDriveUnreachable` without starting a goroutine, and a
-  `ListP` callback after the deadline not forwarded.
+- `TestBoundedCall_*` (table): fake inner that hangs, fails with each classifier shape,
+  succeeds late, or succeeds. Expected:
+  - a timeout error at exactly `call_timeout` on the fake clock;
+  - `ctx.Err()` returned unwrapped when the caller cancels;
+  - the abandoned count going up and down;
+  - the cap returning `ErrDriveUnreachable` without starting a goroutine;
+  - a late `Open`'s `ReadCloser` closed;
+  - a `ListP` callback after the deadline not forwarded.
+- `TestClassify_*` (table), including at least: `*url.Error{Err: context.Canceled}`
+  (neutral); `*url.Error` around a plain `invalid_grant` error (reachable);
+  `*url.Error` around a `*net.OpError` with ECONNREFUSED (unreachable); a DNS error; a
+  response-header timeout (unreachable); a Google API 404 and 403 (reachable).
+- `TestBreaker_*`:
+  - opens on an unreachable-class result;
+  - fails fast while open, with one probe per interval;
+  - releases the probe slot at `call_timeout`;
+  - an upload never holds the slot and probes with `NewObject`;
+  - closes on a late success;
+  - stays closed on a timeout preceded by a reachable result within `call_timeout`
+    (rule M3);
+  - never opens on a Google API error.
 - `TestBoundedFs_EveryMethodBounded`: a fake `fs.Fs` and `fs.Object` whose every method
-  blocks until its context is done **and** ignores it for 1 h. Each method of `GuardFs`
-  and of its objects is called through the real `GuardFs`-over-`boundedFs` stack and must
-  return within the class bound. Listed exceptions: `ChangeNotify`, and the upload class,
-  which must return as soon as the breaker is open. This is the test for "no method calls
-  the backend directly".
-- `TestBreaker_*`: open on an unreachable-class error, fast fail, one probe per
-  interval, close on a late success, never open on a Google API error.
-- `TestSentinel_NotCanceledNotFsError`: `errors.Is(err, context.Canceled)` is false and
-  `fserrors.Cause(err)` is none of mount2's mapped values. The test lives in a
-  `_test.go`, where importing `fs/fserrors` is fine: the CI grep excludes tests.
-- `TestIssueTable_*` (LRU eviction, 256 B UTF-8 cut, query strip, clear on success),
-  `TestNotifyRelay_TeeOrder` (feed, then pins, then VFS callback, verified with a
-  recording fake: the chaining test of Q13), `TestRemoveRecords_*`, `TestTrashGuard_*`.
+  blocks until its context is done **and** then ignores it for 1 h. Each method of
+  `GuardFs` and of its objects is called through the real `GuardFs`-over-`boundedFs`
+  stack and must return within its class bound. Listed exceptions are the local class,
+  `ChangeNotify`, and the upload class, which must return as soon as the breaker is
+  open. This is the test for "no method calls the backend directly".
+- `TestBoundedFs_Features`: `PutUnchecked`, `Shutdown` and `CleanUp` present on
+  `boundedFs`; `PutUnchecked` absent on `GuardFs`.
+- `TestUnknownDest_*`: a timed-out `NewObject(p)` makes `Move(…, p)` fail; the entry
+  expires and is cleared by a successful lookup.
+- `TestSentinel_NotCanceledNotFsError`: `errors.Is(err, context.Canceled)` is false, and
+  `fserrors.Cause(err)` is none of mount2's mapped values.
+- `TestPacer_CancelResetsSleep` (version-pinned to rclone v1.76.0). It builds
+  `fs.NewPacer` with `pacer.NewGoogleDrive`, escalates it with paced calls returning
+  `(true, ECONNREFUSED)`, then makes one call returning `(false, context.Canceled)`, as
+  drive's `shouldRetry` does for a cancelled context (`drive.go` line 942). It asserts
+  that the next call does not wait for a token. The drive half (line 942) is checked by
+  review on each rclone bump.
+- `TestIssueTable_*`: LRU eviction, 256 B UTF-8 cut, query strip, clear on success, no
+  record for `ErrDriveUnreachable` opens.
+- `TestNotifyRelay_TeeOrder`: the chaining test of Q13. A recording fake checks the
+  order feed, then pins, then VFS callback, and `KindSubtree` for directories.
+  `Inject` does not reach the feed.
+- `TestRemoveRecords_*`.
 
-Integration (real `vfs.New` over the local backend wrapped as D4's C5 does, with a
-hang switch on the fake):
+**Integration** (real `vfs.New` over the local backend wrapped as D4's #248 does, with the
+hang switch):
 
-- with the switch on, an uncached read, a `ReadDir` of an unlisted directory, `Mkdir`,
-  `Rename` and `Remove` through the VFS API each return an error within
-  `call_timeout` + 1 s of wall time (a short `call_timeout`, such as 300 ms, keeps the
-  test fast), and the error is not `ENOENT`-class;
-- a cached read and a listed directory still succeed in under 100 ms;
-- a dirty file stays queued and uploads after the switch turns off.
+- With the switch on, each of these through the VFS API returns an error within
+  `call_timeout` + 1 s of wall time, and the error is not `ENOENT`-class: an uncached
+  read, a `ReadDir` of an unlisted directory, `Mkdir`, `Rename` and `Remove`. A short
+  `call_timeout`, such as 300 ms, keeps the test fast.
+- A cached read and a listed directory still succeed in under 100 ms.
+- **Rename over a hanging lookup:** the destination exists on the fake, `NewObject` of the
+  destination hangs, and `File.Rename` returns an error. The fake then holds exactly one
+  object at the destination name.
+- A dirty file stays queued and uploads after the switch turns off, with no other
+  activity on the mount.
 
-Measurements for the maintainer (not CI):
+**Measurements** (maintainer or a dispatched agent, isolated instance, not CI):
 
-- **M1**: replay the section 3 trial matrix (desktop-mode.md) under `homedrive mount`
-  with the dead-proxy method, rclone at DEBUG and `GuardFs` at DEBUG. Record per
-  operation the wall time, and the time in pacer waits and token refreshes. This settles
-  the split left open in section 4.2 and checks the OAuth error chain (5.3).
-- **M2**: in GNOME Files on a D1 or later build, "Move to Trash" a file in the mount;
-  record whether `.Trash-<uid>` appears at the mount root on Drive (before C6) and the
-  dialog shown (after C6).
+- **M1**: replay the section 3 trial matrix under `homedrive mount`, with rclone and
+  `GuardFs` at DEBUG, first with the dead-proxy method, then with a proxy that accepts
+  connections and never answers (dropped packets) and a token whose expiry is set in the
+  past. Record per operation the wall time and the time in pacer waits and token
+  refreshes, and the recovery time after the proxy comes back. This settles the split
+  of section 4.2, the recovery bound of 5.3 and the OAuth error chain.
+- **M2**: the trash measurement of section 5.8 (child C0).
 
-Review questions: does any `GuardFs` method reach the Drive `Fs` other than through
-`g.remote`? Does any sentinel wrap `context.Canceled` or an `fs.Error*`? Is every new
-method of `boundedFs` in the class table?
+**Review questions:**
 
-## 11. Children (one PR each, after D4 C2 unless stated)
+- Does any `GuardFs` method reach the Drive `Fs` other than through `g.remote`?
+- Does any sentinel wrap `context.Canceled` or an `fs.Error*`?
+- Is every new method of `boundedFs` in the class table?
+- Does `Inject` stay out of the tee?
+
+## 11. Children (one PR each unless stated; each under ~700 lines)
+
+D4's children are #244 (C1 cacheprobe), #245 (C2 GuardFs skeleton), #246 (C3
+detect-only), #247 (C4 resolutions and events) and #248 (C5 integration).
 
 | # | Title | Depends on | Size | Files | Verified by |
 |---|---|---|---|---|---|
-| C1 | rclone options for desktop: `ConnectTimeout` 5 s, `Timeout` = `remote.idle_timeout`, `LowLevelRetries` 3; config keys `remote.call_timeout` (10 s, 0 disables, else 1-120 s) and `remote.idle_timeout` (30 s, ≥ `call_timeout`) | none (can land before D4) | ~120 | `config.go`, `mounter_rclone.go` (+ tests), `desktop.yaml` example | config table tests; a test reads `fs.GetConfig` after `prepareRclone` |
-| C2 | `call` helper, abandoned cap, breaker, classifier, reachability state, clock | none (no wiring) | ~350 | `remote_call.go`, `remote_health.go` (+ tests) | `TestBoundedCall_*`, `TestBreaker_*` |
-| C3 | `boundedFs` / `boundedObject` with the class table, wired as `g.remote`; sentinels and `EIO` mapping; DEBUG per-call log and metrics | C1, C2, D4 C2 | ~450 | `remote_bound.go`, `remote_boundobj.go` (+ tests), `guardfs.go` constructor, `mounter_rclone.go` | `TestBoundedFs_EveryMethodBounded`, sentinel test, integration list of section 10 |
-| C4 | `drive.reachable` in `/v1/mount`, `drive_reachable`, mount record on change | C3 | ~120 | `remote_health.go`, `run.go` (+ tests) | handler test: null before the first call, then true/false with times |
-| C5 | `IssueTable`, `status.IssueSource` and merge rule, `transfer_errors`, item records | C3, D4 C3 | ~300 | `issues.go`, `guardfs.go`, `guardobj.go`, `status/status.go`, `status_wiring.go` (+ tests) | `TestIssueTable_*`, status table tests |
-| C6 | `ChangeNotify` tee + `pins.NotifyChange`, `Remove`/`Rmdir`/`Purge` records, `remote_changes`; `.Trash-*` root guard (or close per M2) | D4 C2, D4 C4 (feed setter) | ~250 | `guardnotify.go`, `guardobj.go`, `guardfs.go`, `trashguard.go`, `run.go` (+ tests) | `TestNotifyRelay_TeeOrder`, `TestRemoveRecords_*`, `TestTrashGuard_*` |
-| C7 | docs: desktop-mode.md edits (below), PLAN.md D2 tick, M1/M2 results | C3-C6 | ~60 | docs | review |
+| C0 | M2 trash measurement on an isolated instance (`gio trash`, `x-gvfs-notrash`); result posted on #177 | none (a D1 build) | no PR | none | the #177 comment decides C8 |
+| C1 | rclone options for desktop (`ConnectTimeout` 5 s, `Timeout` = `idle_timeout`, `LowLevelRetries` 3); config keys `remote.call_timeout` (5 s; 0 disables, else 1-120 s) and `remote.idle_timeout` (30 s, ≥ `call_timeout`) | none (can land before D4) | ~120 | `config.go`, `mounter_rclone.go` (+ tests), the `desktop.yaml` example | config table tests; `fs.GetConfig` values after `prepareRclone` |
+| C2 | `call` helper, abandoned cap, classifier, breaker (probe slot, upload rule, rule M3), reachability state, clock | none (no wiring) | ~450 | `remote_call.go`, `remote_classify.go`, `remote_health.go` (+ tests) | `TestBoundedCall_*`, `TestClassify_*`, `TestBreaker_*` |
+| C3 | `boundedFs`: `fs.Fs` methods and features (incl. `PutUnchecked`, `Shutdown`, `CleanUp`), `ListP`-based listing, sentinels, unknown-destination set, wiring as `g.remote` | C1, C2, #245 | ~550 | `remote_bound.go`, `remote_unknowndest.go` (+ tests), `guardfs.go` constructor, `mounter_rclone.go` | `TestBoundedFs_Features`, `TestUnknownDest_*`, sentinel test, the `fs.Fs` half of `EveryMethodBounded` |
+| C4 | `boundedObject` (`Open` time-to-first-byte and late close; `Update`, `Remove`, `SetModTime`), the pinned pacer test, VFS integration tests | C3 | ~500 | `remote_boundobj.go`, `remote_rclone_test.go` (+ tests) | the `fs.Object` half of `EveryMethodBounded`; `TestPacer_CancelResetsSleep`; the integration list |
+| C5 | `drive.reachable` in `/v1/mount`, `drive_reachable`, mount record on change | C3 | ~120 | `remote_health.go`, `run.go` (+ tests) | handler test: null before the first call, then true or false with times |
+| C6 | `IssueTable`, `status.IssueSource` and merge rule, `transfer_errors`, item records | C4; #245 hard; land after #247 to avoid conflicts in `guardfs.go`/`guardobj.go` | ~300 | `issues.go`, `guardfs.go`, `guardobj.go`, `status/status.go`, `status_wiring.go` (+ tests) | `TestIssueTable_*`, status table tests |
+| C7 | `SetFeed`/`SetPins` and `run.go` wiring, the `ChangeNotify` tee (Inject excluded), `Remove`/`Rmdir`/`Purge` records, `remote_changes` | #245 (independent of C2-C6) | ~250 | `guardnotify.go`, `guardfs.go`, `guardobj.go`, `run.go`, `feed_wiring.go` (+ tests) | `TestNotifyRelay_TeeOrder`, `TestRemoveRecords_*` |
+| C8 | **Conditional on C0**: `.Trash-*` guard at the mount root, as the `x-gvfs-notrash` option or the hide-and-refuse form | C0 showing creation; #245 | ~20 or ~150 | `mounter_rclone.go` or `trashguard.go` (+ tests) | `TestTrashGuard_*`; C0 re-run shows "Delete permanently" |
+| C9 | docs: desktop-mode.md edits (section 14), PLAN.md D2 tick, M1 results | C3-C7 (C8 if built) | ~80 | docs | review |
 
-C1 and C2 can be reviewed in parallel and before D4 lands. C4, C5 and C6 are
-independent of each other. If fewer PRs are preferred, C4 folds into C3, and C7 into the
-last code PR. Total about 1,650 lines including tests.
+C0, C1 and C2 can start now; C7 can start as soon as #245 merges. C5, C6 and C7 are
+independent of each other. Total about 2,350 lines including tests, plus C8 if built.
 
-## 12. Decisions the maintainer may want to rediscuss, and open questions
+## 12. Decisions
+
+**Principal decisions** (taken by the reviewer for the maintainer, 2026-12-06):
+
+| Decision | Alternative | Why | How to reverse |
+|---|---|---|---|
+| `call_timeout` default 5 s | 10 s (revision 1) | #177 asks for "a few seconds"; rule M3 limits the cost under throttling | change the default in C1 |
+| Trash: honour #177's conditional; M2 first (`gio trash`, `x-gvfs-notrash`), guard only if `.Trash-<uid>` is created, as its own child | unconditional guard | no dead code; the cheapest working form is chosen with evidence | build C8 regardless of C0 |
+| No Prometheus metrics in D2 | timeout, abandoned and reachability metrics | not asked by #177; slog and `/v1/mount` suffice | add three metrics through `httpx.Metrics` |
+| No `download_failed` for fail-fast `ErrDriveUnreachable` opens; `KindSubtree` for directory changes and removals | record every failed open; `KindItem` everywhere | no feed churn during an outage; the feed supports `KindSubtree` | drop the filter in `IssueTable` wiring; change the kind mapping |
+| Children split so none exceeds ~700 lines (C3/C4 split) | one decorator PR | reviewability | merge C3 and C4 |
+
+**Decisions this design takes that the maintainer may rediscuss:**
 
 | Decision | Alternatives | Why this one | How to reverse |
 |---|---|---|---|
 | Goroutine + abandon per call | context only (A2) | rclone's pacer and token lock ignore the context (4.2) | replace `call`'s body with a direct call; tests stay |
-| Breaker with real-call probes | none (only timeouts); monitor (A3) | fast `EIO` after the first failure, bounded goroutines, no traffic | set `probe_interval` to 0 in code (always probe) |
-| `call_timeout` 10 s, listing bounded per batch | 5 s; a total list deadline | margin over throttled but healthy Drive; big folders never cut | config value |
+| Breaker with real-call probes, uploads never probing directly | timeouts only; monitor (A3) | fast `EIO` after the first failure, bounded goroutines, no traffic, upload liveness | always probe (interval 0) |
+| Rule M3: a recent reachable result keeps the breaker closed | open on any timeout | throttling is not an outage | remove one condition in `remote_health.go` |
+| Listing bounded per batch | a total list deadline | big folders never cut | change the listing class |
+| `Copy` (server-side) bounded at `call_timeout` | a longer bound for `Copy` (such as 6 × `call_timeout`) | one class for metadata; D4's copy reuse converges | add a `copy` class |
 | Uploads: no total deadline | a stall watchdog in `GuardFs` | no caller waits; the connection idle timeout already bounds stalls | add a watchdog on the upload reader |
-| `LowLevelRetries` 3 for desktop | 1 (fail fastest); 10 (rclone default) | keeps rate-limit resilience, caps an upload try at 9 attempts | config constant in C1 |
-| Unconditional `.Trash-*` guard | measure first (M2) | same rule as NAS mode; cheap; avoids a silent trash on Drive | drop `trashguard.go` |
+| Unknown-destination set for renames | a fresh `NewObject` before every `Move` (one extra call per rename, also covers a concurrent creator) | no extra Drive call; closes the verified `file.go:261` path | replace the set check with a lookup in `boundedFs.Move` |
+| `LowLevelRetries` 3 for desktop | 1 (fail fastest); 10 (rclone default) | keeps rate-limit resilience, caps an upload try at 9 attempts | constant in C1 |
+| `Inject` bypasses the tee | tee it | avoids double records and keeps D4's P2 | route `Inject` through the relay |
 
-Open questions:
+## 13. Open questions and what is not established
 
-1. **Q1. `call_timeout` default**: 10 s (proposed) or 5 s (closer to "a few seconds",
-   more false `EIO` under throttling)?
-2. **Q2. `.Trash-*`**: was it measured in D1 (#176 comments, PR #182)? If not, accept
-   the unconditional guard (C6) with M2 as confirmation, or measure first?
-3. **Q3. `last_error` format**: an RFC 3339 time, mirroring `last_ok` (proposed, for
-   "unreachable since"), or a short message? The schema (`*string`) allows either and
+Open for the maintainer:
+
+1. **Q1. `last_error` format**: an RFC 3339 time mirroring `last_ok` (proposed, for
+   "unreachable since"), or a short message? The schema (`*string`) allows either, and
    nautilus-extension.md does not say.
-4. **Q4. The breaker** bends desktop-mode.md section 8.4's "no connectivity probe"
+2. **Q2. The breaker** bends desktop-mode.md section 8.4's "no connectivity probe"
    (section 9). Accept?
-5. **Q5. Upload resume** (non-goal). When the breaker closes, `GuardFs` could call rclone's
-   `vfs/queue-set-expiry` through `fs/rc` (already allowed in desktop code) to retry
-   queued uploads at once, instead of after up to 5 min. *Inferred* to work from D4's
-   alternative A5. Add it as a child of D2, or a later issue?
-6. **Q6. `upload_failed` visibility.** The write-back never gives up, so a failing
-   upload is nearly always `upload_retrying` in the snapshot. With the merge rule of 5.6,
-   `upload_failed` alone shows only after the item left the queue without success.
-   Is that the intended reading of nautilus-extension.md section 6.7?
+3. **Q3. Upload resume** (non-goal). When the breaker closes, `GuardFs` could call
+   rclone's `vfs/queue-set-expiry` through `fs/rc` (already allowed in desktop code) to
+   retry queued uploads at once instead of after up to 5 min *(inferred to work)*. Add it
+   as a child of D2, or a later issue?
+4. **Q4. `upload_failed` visibility.** The write-back never gives up, so a failing
+   upload is nearly always `upload_retrying` in the snapshot. With the merge rule of 5.7,
+   `upload_failed` alone shows only after the item left the queue without success. Is
+   that the intended reading of nautilus-extension.md section 6.7?
 
-## 13. Edits for desktop-mode.md (to apply in C7, not in this PR)
+Not established, and what settles it:
+
+- The per-operation split of the trial's 150-543 s (4.2): M1.
+- The recovery bound with dropped packets and an expired token (5.3): M1.
+- Whether an OAuth refresh network failure keeps its `*net.OpError` chain (5.3): M1.
+- Whether GLib creates `.Trash-<uid>` on the mount, and whether `x-gvfs-notrash` passes
+  `fusermount3` and stops it (5.8): C0.
+- How long Drive takes for a server-side copy of a large file (5.2): observed in #248's
+  integration runs or M1.
+
+## 14. Edits for desktop-mode.md (to apply in C9, not in this PR)
 
 - **Section 8.1** (topology): under `desktop.GuardFs`, replace "short remote timeouts:
   EIO instead of minute-long hangs" with "via `boundedFs` (D2): per-call deadline,
   breaker, reachability; see desktop-guardfs.md", and add "IssueTable, change-feed tee,
   deletion records (D2)". Replace "events to MQTT + audit log + store journal" with D4's
-  actual sinks (audit log, feed; MQTT in D5; no store journal, per desktop-conflicts.md
+  actual sinks (audit log; MQTT in D5; no store journal, per desktop-conflicts.md
   section 6.3).
 - **Section 8.4** (offline): replace "applied in `GuardFs` or via rclone's
   `--contimeout`/`--timeout`/`--low-level-retries` equivalents" with: "applied in
   `GuardFs` (desktop-guardfs.md): the trial's flags could not bound it, because the time
   goes into the Drive pacer's escalating shared sleep and the OAuth refresh loop, which
   ignore deadlines. Options are set too (`ConnectTimeout` 5 s, `Timeout` 30 s,
-  `LowLevelRetries` 3)." Add: "`EIO` within `remote.call_timeout` (10 s), then
+  `LowLevelRetries` 3)." Add: "`EIO` within `remote.call_timeout` (5 s), then
   immediately while Drive stays unreachable. A download that stalls after its first
   byte takes about 30 s + 55 s (rclone's downloader retry). `EIO` on a mutation does not
   prove it was not applied."
 - **Section 8.8** (local trash): replace "Unverified and to be measured in D1 … (whose
-  effect is the Drive trash)" with the outcome of Q2. If the guard is accepted: "The
-  mount hides and refuses `.Trash` and `.Trash-<digits>` at its root (D2, the same names
-  NAS mode excludes), so GNOME Files' 'Move to Trash' falls back to 'Delete
-  permanently', whose effect is the Drive trash. Confirmed by M2 on <date>."
+  effect is the Drive trash)" with C0's result. If the folder was not created: "Measured
+  on <date> (#177): GLib does not create `.Trash-<uid>` on the mount." If it was:
+  "Measured on <date>: GLib creates `.Trash-<uid>` on the mount. D2 prevents it
+  (`x-gvfs-notrash`, or hiding and refusing `.Trash` and `.Trash-<digits>` at the root,
+  the names NAS mode excludes), so 'Move to Trash' falls back to 'Delete permanently',
+  whose effect is the Drive trash."
 - **Section 11** (phases), D2 bullet: "`GuardFs` bounded remote calls (`boundedFs`:
   deadlines, breaker), `EIO` within seconds (section 8.4); `IssueTable`, `ChangeNotify`
-  tee, `Remove` records and `drive.reachable` (nautilus-extension.md Q13); `.Trash-*`
-  guard (8.8). The `GuardFs` skeleton itself is built by D4 (desktop-conflicts.md
-  section 5). Design: desktop-guardfs.md, children C1-C7."
+  tee, `Remove` records and `drive.reachable` (nautilus-extension.md Q13); the
+  `.Trash-*` question measured and guarded only if needed (8.8). The `GuardFs` skeleton
+  itself is built by D4 (#245). Design: desktop-guardfs.md, children C0-C9."
 - **Section 12**: move the `.Trash-<uid>` handling from "settled by default" to answered,
-  once Q2 is.
+  with C0's result.
