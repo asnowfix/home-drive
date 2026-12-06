@@ -53,7 +53,9 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("desktop: open remote %q: %w", spec.Remote, err)
 	}
-	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, f, mountOptions(spec), vfsOptions(spec))
+	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
+	// sees an upload before it happens (desktop-conflicts.md section 5).
+	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, NewGuardFs(ctx, f), mountOptions(spec), vfsOptions(spec))
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.
 	if _, err := mp.Mount(); err != nil {
