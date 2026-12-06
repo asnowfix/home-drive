@@ -1,0 +1,137 @@
+package desktop
+
+import (
+	"context"
+	"io"
+	"sync"
+	"time"
+
+	rclonefs "github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/hash"
+)
+
+// guardObject wraps a remote object. The VFS reads File.o concurrently with
+// the writeback goroutine, and a later change (the rebased form of
+// desktop-conflicts.md 6.5.2) swaps what the object describes, so the two
+// fields below are only touched under mu.
+//
+//   - inner is the identity: the file at the path now (ID, Remove, Update,
+//     SetModTime, Remote, source of Move/Copy).
+//   - content is nil, or the object describing the content now on Drive when
+//     it differs from inner (Size, Hash, ModTime, Open).
+//
+// Optional interfaces: IDer, ParentIDer, MimeTyper and Metadataer are
+// forwarded. ObjectUnWrapper is not (it would let callers reach the unguarded
+// object), nor are SetMetadataer, SetTierer and GetTierer (Drive has no
+// tiers, and nothing in the VFS or operations.Copy sets metadata on the
+// remote object).
+type guardObject struct {
+	g       *GuardFs
+	mu      sync.RWMutex
+	inner   rclonefs.Object
+	content rclonefs.Object
+}
+
+// rebind swaps what the object describes. content may be nil.
+func (o *guardObject) rebind(identity, content rclonefs.Object) {
+	o.mu.Lock()
+	o.inner, o.content = identity, content
+	o.mu.Unlock()
+}
+
+// identity returns the object at the path.
+func (o *guardObject) identity() rclonefs.Object {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.inner
+}
+
+// view returns the object that describes the content.
+func (o *guardObject) view() rclonefs.Object {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if o.content != nil {
+		return o.content
+	}
+	return o.inner
+}
+
+// Fs implements fs.DirEntry: the GuardFs, so SameConfig checks see one Fs.
+func (o *guardObject) Fs() rclonefs.Info { return o.g }
+
+// String implements fs.DirEntry.
+func (o *guardObject) String() string { return o.identity().String() }
+
+// Remote implements fs.DirEntry.
+func (o *guardObject) Remote() string { return o.identity().Remote() }
+
+// ModTime implements fs.DirEntry.
+func (o *guardObject) ModTime(ctx context.Context) time.Time { return o.view().ModTime(ctx) }
+
+// Size implements fs.DirEntry.
+func (o *guardObject) Size() int64 { return o.view().Size() }
+
+// Hash implements fs.ObjectInfo.
+func (o *guardObject) Hash(ctx context.Context, ty hash.Type) (string, error) {
+	return o.view().Hash(ctx, ty)
+}
+
+// Storable implements fs.ObjectInfo.
+func (o *guardObject) Storable() bool { return o.identity().Storable() }
+
+// SetModTime implements fs.Object. Skeleton: forwards by identity. Once
+// conflict logic exists the caller must rebind on every outcome (design M1):
+// content stays stale otherwise.
+func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
+	return o.identity().SetModTime(ctx, t)
+}
+
+// Open implements fs.Object.
+func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) (io.ReadCloser, error) {
+	return o.view().Open(ctx, options...)
+}
+
+// Update implements fs.Object. Skeleton: forwards by identity; the remote's
+// object updates itself in place, so this one describes the new state
+// afterwards. No lock is held across the upload. Every outcome of a guarded
+// Update must end in rebind (design M1: operations.Copy verifies and, on a
+// mismatch, removes this object itself); a rebased content stays stale
+// otherwise.
+func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) error {
+	return o.identity().Update(ctx, in, src, options...)
+}
+
+// Remove implements fs.Object.
+func (o *guardObject) Remove(ctx context.Context) error { return o.identity().Remove(ctx) }
+
+// ID implements fs.IDer.
+func (o *guardObject) ID() string {
+	if d, ok := o.identity().(rclonefs.IDer); ok {
+		return d.ID()
+	}
+	return ""
+}
+
+// ParentID implements fs.ParentIDer.
+func (o *guardObject) ParentID() string {
+	if d, ok := o.identity().(rclonefs.ParentIDer); ok {
+		return d.ParentID()
+	}
+	return ""
+}
+
+// MimeType implements fs.MimeTyper.
+func (o *guardObject) MimeType(ctx context.Context) string {
+	if d, ok := o.identity().(rclonefs.MimeTyper); ok {
+		return d.MimeType(ctx)
+	}
+	return ""
+}
+
+// Metadata implements fs.Metadataer; nil when the remote object has none.
+func (o *guardObject) Metadata(ctx context.Context) (rclonefs.Metadata, error) {
+	if d, ok := o.identity().(rclonefs.Metadataer); ok {
+		return d.Metadata(ctx)
+	}
+	return nil, nil
+}

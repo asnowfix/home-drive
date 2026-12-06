@@ -83,7 +83,7 @@ import (
 ```
 
 Desktop mode (`internal/desktop`, `cmd/homedrive/mount*.go` only) may also
-import `vfs`, `vfs/vfscommon`, `cmd/mountlib`, `_ cmd/mount2` and `fs/rc`; CI
+import `vfs`, `vfs/vfscommon`, `cmd/mountlib`, `_ cmd/mount2`, `fs/rc` and `fs/hash`; CI
 greps for them elsewhere (see `homedrive-rclone-import`).
 
 Adding any other rclone package requires user approval AND verification
