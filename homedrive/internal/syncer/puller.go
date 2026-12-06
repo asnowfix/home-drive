@@ -275,6 +275,7 @@ func (p *Puller) poll(ctx context.Context) error {
 		}
 		if err := p.processChange(ctx, changes.Items[i]); err != nil {
 			lastErr = err
+			logThroughSymlink(p.log, "pull", changes.Items[i].Path, err)
 			// Continue processing remaining changes; individual failures
 			// are logged and emit pull.failure events.
 		}

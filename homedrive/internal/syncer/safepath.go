@@ -3,6 +3,7 @@ package syncer
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,4 +63,25 @@ func rejectSymlinkedPath(root, rel string) error {
 		}
 	}
 	return nil
+}
+
+// logThroughSymlink logs, at ERROR, a Drive-derived write or delete that
+// localPathFor refused because rel is or goes through a symlink (issue
+// #166). Any other error is left to its existing handling.
+func logThroughSymlink(log *slog.Logger, op, rel string, err error) {
+	if errors.Is(err, ErrThroughSymlink) {
+		log.Error("refused: Drive change goes through a symlink in local_root",
+			"op", op, "origin", "remote", "path", rel, "error", err)
+	}
+}
+
+// symlinkedAncestor reports whether a directory component above rel (the
+// last component excluded) is a symlink under root. It costs one Lstat per
+// ancestor, stopping at the first missing component.
+func symlinkedAncestor(root, rel string) bool {
+	dir := filepath.Dir(filepath.FromSlash(rel))
+	if dir == "." {
+		return false
+	}
+	return rejectSymlinkedPath(filepath.Clean(root), dir) != nil
 }

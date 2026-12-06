@@ -214,6 +214,14 @@ func (s *Syncer) skipSymlinkEvent(logger *slog.Logger, ev Event) bool {
 		s.links.Clear(ev.Path)
 		return false
 	}
+	if symlinkedAncestor(s.cfg.LocalRoot, ev.Path) {
+		// Below a symlinked directory (issue #166): never pushed. The
+		// watcher does not watch through links, so this is a stale or
+		// forged event.
+		logger.Error("refused: push path goes through a symlink in local_root",
+			"origin", "local")
+		return true
+	}
 	dec := decideLink(s.cfg.LocalRoot, filepath.Join(s.cfg.LocalRoot, filepath.FromSlash(ev.Path)), ev.Path, s.links.policy)
 	switch {
 	case !dec.isLink:

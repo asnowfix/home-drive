@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // ---------------------------------------------------------------------------
@@ -64,10 +63,17 @@ func (b *Bisync) runChainRepair(ctx context.Context, dryRun, markDone bool) (Rep
 	deps := RepairDeps{
 		Matcher: b.cfg.Matcher,
 		RenameLocal: func(oldPath, newPath string) error {
-			return os.Rename(
-				filepath.Join(b.cfg.LocalRoot, filepath.FromSlash(oldPath)),
-				filepath.Join(b.cfg.LocalRoot, filepath.FromSlash(newPath)),
-			)
+			from, err := localPathFor(b.cfg.LocalRoot, oldPath)
+			if err != nil {
+				logThroughSymlink(b.log, "conflict_repair", oldPath, err)
+				return err
+			}
+			to, err := localPathFor(b.cfg.LocalRoot, newPath)
+			if err != nil {
+				logThroughSymlink(b.log, "conflict_repair", newPath, err)
+				return err
+			}
+			return os.Rename(from, to)
 		},
 		RenameRemote: func(ctx context.Context, oldPath, newPath string) error {
 			return b.remote.MoveFile(ctx, oldPath, newPath)
