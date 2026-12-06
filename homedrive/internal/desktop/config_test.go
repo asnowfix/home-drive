@@ -95,6 +95,13 @@ func TestLoad_Invalid(t *testing.T) {
 		{"UnknownKey", "mountpoint: /x\n", "", true},
 		{"BadDuration", "poll_interval: soon\n", "", true},
 		{"BadSize", "cache:\n  max_size: lots\n", "", true},
+		{"CallTimeoutTooLow", "remote:\n  call_timeout: 500ms\n", "remote.call_timeout", true},
+		{"CallTimeoutTooHigh", "remote:\n  call_timeout: 121s\n", "remote.call_timeout", true},
+		{"CallTimeoutNegative", "remote:\n  call_timeout: -1s\n", "remote.call_timeout", true},
+		{"IdleBelowCall", "remote:\n  call_timeout: 10s\n  idle_timeout: 5s\n", "remote.idle_timeout", true},
+		{"IdleBelowDefaultCall", "remote:\n  call_timeout: 60s\n", "remote.idle_timeout", true},
+		{"IdleZero", "remote:\n  idle_timeout: 0s\n", "remote.idle_timeout", true},
+		{"RemoteMapBadName", "remote:\n  name: gdrive\n", "remote", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,6 +169,34 @@ func TestParseByteSize_Cases(t *testing.T) {
 			got, err := ParseByteSize(tc.in)
 			if (err != nil) != tc.wantErr || got != tc.want {
 				t.Fatalf("got %d, %v; want %d (err=%v)", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoad_RemoteTimeouts(t *testing.T) {
+	tests := []struct {
+		name, body, remote string
+		call, idle         time.Duration
+	}{
+		{"Defaults", "{}\n", "gdrive:", 5 * time.Second, 30 * time.Second},
+		{"ScalarRemote", "remote: gdrive:f\n", "gdrive:f", 5 * time.Second, 30 * time.Second},
+		{"MapKeepsDefaultRemote", "remote:\n  call_timeout: 10s\n", "gdrive:", 10 * time.Second, 30 * time.Second},
+		{"MapWithName", "remote:\n  name: \"d:x\"\n  call_timeout: 1s\n  idle_timeout: 1s\n", "d:x", time.Second, time.Second},
+		{"CallDisabled", "remote:\n  call_timeout: 0s\n", "gdrive:", 0, 30 * time.Second},
+		{"CallMax", "remote:\n  call_timeout: 120s\n  idle_timeout: 120s\n", "gdrive:", 120 * time.Second, 120 * time.Second},
+		{"IdleEqualsCall", "remote:\n  call_timeout: 30s\n", "gdrive:", 30 * time.Second, 30 * time.Second},
+		{"DisabledCallShortIdle", "remote:\n  call_timeout: 0s\n  idle_timeout: 2s\n", "gdrive:", 0, 2 * time.Second},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Load(writeCfg(t, tc.body), testEnv(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Remote != tc.remote || c.CallTimeoutValue() != tc.call || c.IdleTimeoutValue() != tc.idle {
+				t.Errorf("got remote=%q call=%s idle=%s, want %q %s %s",
+					c.Remote, c.CallTimeoutValue(), c.IdleTimeoutValue(), tc.remote, tc.call, tc.idle)
 			}
 		})
 	}
