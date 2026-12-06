@@ -66,6 +66,14 @@ type Info struct {
 	Size int64
 	// ATime is the cache's last access time for the file.
 	ATime time.Time
+	// Fingerprint is rclone's fingerprint of the remote object the cached
+	// copy was taken from ("" when rclone has not recorded one). A dirty
+	// item keeps it when the remote changes, which is how a local edit is
+	// told apart from the version it started from.
+	Fingerprint string
+	// Dirty is true while the cached copy holds local changes not yet
+	// uploaded.
+	Dirty bool
 }
 
 // Probe reads cache metadata below one pathMeta directory.
@@ -99,9 +107,11 @@ func (p *Probe) Lookup(rel string) Info {
 // meta mirrors the fields of rclone's vfscache.Info that are used. The
 // fields have no json tags in rclone, so the keys are the Go names.
 type meta struct {
-	ATime time.Time
-	Size  int64
-	Rs    []struct{ Pos, Size int64 }
+	ATime       time.Time
+	Size        int64
+	Rs          []struct{ Pos, Size int64 }
+	Fingerprint string
+	Dirty       bool
 }
 
 // parse turns metadata bytes into an Info; empty, torn or unparsable bytes
@@ -126,7 +136,7 @@ func parse(b []byte) Info {
 	if covered >= m.Size {
 		st = Full
 	}
-	return Info{State: st, Size: m.Size, ATime: m.ATime}
+	return Info{State: st, Size: m.Size, ATime: m.ATime, Fingerprint: m.Fingerprint, Dirty: m.Dirty}
 }
 
 // encodesAsIs reports whether rclone's local-backend encoding leaves the

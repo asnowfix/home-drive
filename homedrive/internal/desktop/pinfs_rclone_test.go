@@ -32,7 +32,7 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 	files := map[string]string{
 		"Docs/a.txt": "alpha", "Docs/sub/b.txt": "bravo!", "other.txt": "zzz", "ops.txt": "operations",
 		"probe/untouched.bin": "u", "probe/full.bin": strings.Repeat("f", 2048), "probe/empty.txt": "",
-		"probe/big.bin": strings.Repeat("b", probeBigSize),
+		"probe/big.bin": strings.Repeat("b", probeBigSize), "probe/dirty.txt": "original",
 	}
 	for p, body := range files {
 		full := filepath.Join(remote, filepath.FromSlash(p))
@@ -62,6 +62,9 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 	// shorten it so the tests do not wait for it.
 	opt := vfsOptions(spec)
 	opt.HandleCaching = rclonefs.Duration(100 * time.Millisecond)
+	// Keep dirty items dirty: the fingerprint pin needs one that is not
+	// uploaded before the test has looked at it.
+	opt.WriteBack = rclonefs.Duration(time.Hour)
 	v := vfs.New(context.Background(), f, opt)
 	t.Cleanup(v.Shutdown)
 	return v, spec.CacheDir, remote
@@ -71,9 +74,10 @@ func pinVFS(t *testing.T) (*vfs.VFS, string, string) {
 // are initialised once per process (prepareRclone), and the subtests need
 // the same cache directory.
 func TestVFSPinFS_RealVFS(t *testing.T) {
-	v, cacheDir, _ := pinVFS(t)
+	v, cacheDir, remote := pinVFS(t)
 	t.Run("operations", func(t *testing.T) { vfsPinFSOperations(t, v) })
 	t.Run("cacheprobe", func(t *testing.T) { cacheProbeOnRealVFS(t, v) })
+	t.Run("fingerprint", func(t *testing.T) { fingerprintOnRealVFS(t, v, remote) })
 	t.Run("pinner", func(t *testing.T) { pinnerOnRealVFS(t, v, cacheDir) })
 }
 

@@ -116,9 +116,62 @@ func cacheProbeOnRealVFS(t *testing.T, v *vfs.VFS) {
 		t.Errorf("restored metadata = %q, want full", got)
 	}
 	// The saved JSON keeps the keys the probe parses.
-	for _, k := range []string{`"Size"`, `"Rs"`, `"ATime"`} {
+	for _, k := range []string{`"Size"`, `"Rs"`, `"ATime"`, `"Fingerprint"`, `"Dirty"`} {
 		if !strings.Contains(string(orig), k) {
 			t.Errorf("rclone metadata lacks key %s: %s", k, orig)
 		}
+	}
+}
+
+// fingerprintOnRealVFS pins what the conflict guard relies on: the metadata
+// of a cached item carries the fingerprint of the remote version it was taken
+// from, and a dirty item keeps that fingerprint when the remote changes.
+func fingerprintOnRealVFS(t *testing.T, v *vfs.VFS, remote string) {
+	p, _ := probeFor(t, v)
+	const name = "probe/dirty.txt"
+
+	readThrough(t, v, name, -1)
+	var clean cacheprobe.Info
+	waitFor(t, "a clean item with a fingerprint", func() bool {
+		clean = p.Lookup(name)
+		return clean.Fingerprint != "" && !clean.Dirty
+	})
+
+	// A local edit makes the item dirty; the fingerprint is unchanged.
+	h, err := v.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("LOCAL EDIT"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var dirty cacheprobe.Info
+	waitFor(t, "a dirty item", func() bool { dirty = p.Lookup(name); return dirty.Dirty })
+	if dirty.Fingerprint != clean.Fingerprint {
+		t.Errorf("fingerprint after a local edit = %q, want %q", dirty.Fingerprint, clean.Fingerprint)
+	}
+
+	// The remote changes behind the VFS's back; the dirty item is reopened,
+	// which makes rclone compare the fingerprints (item.go _checkObject).
+	full := filepath.Join(remote, filepath.FromSlash(name))
+	if err := os.WriteFile(full, []byte("changed on the remote side"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(full, future, future); err != nil {
+		t.Fatal(err)
+	}
+	v.FlushDirCache()
+	readThrough(t, v, name, -1)
+	time.Sleep(300 * time.Millisecond) // past the 100 ms handle-caching save
+	after := p.Lookup(name)
+	if !after.Dirty {
+		t.Fatalf("item no longer dirty after the remote change: %+v", after)
+	}
+	if after.Fingerprint != clean.Fingerprint {
+		t.Errorf("a dirty item must keep its old fingerprint: got %q, want %q", after.Fingerprint, clean.Fingerprint)
 	}
 }
