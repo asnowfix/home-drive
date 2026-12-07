@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -15,7 +16,7 @@ type opKind string
 const (
 	opMeta     opKind = "metadata" // one request, bounded as a whole
 	opList     opKind = "listing"  // bounded to the first batch, then between batches
-	opDownload opKind = "download" // bounded until Open returns; the ctx then lives on
+	opDownload opKind = "download" // bounded until Open returns (see callOpen)
 	opUpload   opKind = "upload"   // no total deadline; never takes the probe slot
 )
 
@@ -145,7 +146,48 @@ func callValue[T any](c *remoteCaller, ctx context.Context, op opKind, path stri
 		}
 		adm = admission{}
 	}
-	return runCall(c, ctx, op, path, d, adm, fn, discard)
+	return runCall(c, ctx, op, path, d, adm, fn, hooks[T]{discard: discard})
+}
+
+// callOpen is callValue for a download Open: the inner ctx outlives the call,
+// because the returned ReadCloser reads from it, and is cancelled when the
+// ReadCloser is closed (or on any failure). A late ReadCloser is closed.
+func callOpen(c *remoteCaller, ctx context.Context, path string, d time.Duration,
+	fn func(ctx context.Context) (io.ReadCloser, error)) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	adm, ok := c.health.admit()
+	if !ok {
+		return nil, unreachableErr(opDownload, path)
+	}
+	return runCall(c, ctx, opDownload, path, d, adm, fn, hooks[io.ReadCloser]{
+		discard: func(rc io.ReadCloser) { _ = rc.Close() },
+		keep: func(rc io.ReadCloser, cancel context.CancelFunc) io.ReadCloser {
+			return &cancelOnClose{ReadCloser: rc, cancel: cancel}
+		},
+	})
+}
+
+// cancelOnClose cancels the inner ctx of a download once it is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (r *cancelOnClose) Close() error {
+	err := r.ReadCloser.Close()
+	r.cancel()
+	return err
+}
+
+// hooks are the optional per-result actions of one call.
+type hooks[T any] struct {
+	// discard releases a successful result that arrived after abandonment.
+	discard func(T)
+	// keep takes over the inner cancel func on success (instead of calling
+	// it), returning the value to hand to the caller.
+	keep func(T, context.CancelFunc) T
 }
 
 // probeForUpload runs the upload's own NewObject as the probe it holds.
@@ -155,7 +197,7 @@ func (c *remoteCaller) probeForUpload(ctx context.Context, adm admission, path s
 		return unreachableErr(opUpload, path)
 	}
 	_, err := runCall(c, ctx, opMeta, path, c.health.callTimeout, adm,
-		func(ctx context.Context) (struct{}, error) { return struct{}{}, c.lookup(ctx, path) }, nil)
+		func(ctx context.Context) (struct{}, error) { return struct{}{}, c.lookup(ctx, path) }, hooks[struct{}]{})
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -176,7 +218,7 @@ func timeoutErr(op opKind, path string, d time.Duration) error {
 // runCall starts fn and waits for it, the deadline or the caller. adm is the
 // probe slot the call holds, released when the call ends or is abandoned.
 func runCall[T any](c *remoteCaller, ctx context.Context, op opKind, path string, d time.Duration,
-	adm admission, fn func(ctx context.Context) (T, error), discard func(T)) (T, error) {
+	adm admission, fn func(ctx context.Context) (T, error), h hooks[T]) (T, error) {
 	var zero T
 	defer c.health.release(adm)
 	c.mu.Lock()
@@ -199,15 +241,16 @@ func runCall[T any](c *remoteCaller, ctx context.Context, op opKind, path string
 		c.mu.Unlock()
 	})
 	done := make(chan outcome[T], 1)
+	started := c.clock.Now()
 	go func() {
 		v, err := fn(ictx)
 		c.mu.Lock()
 		if st.phase == phaseAbandoned {
 			c.abandoned--
 			c.mu.Unlock()
-			c.record(ctx, err)
-			if err == nil && discard != nil {
-				discard(v)
+			c.recordLate(ctx, err, started)
+			if err == nil && h.discard != nil {
+				h.discard(v)
 			}
 			return
 		}
@@ -233,9 +276,9 @@ func runCall[T any](c *remoteCaller, ctx context.Context, op opKind, path string
 	for {
 		select {
 		case o := <-done:
-			return finish(c, ctx, cancel, op, o)
+			return finish(c, ctx, cancel, h, o)
 		case <-ctx.Done():
-			return abandon(c, ctx, cancel, op, st, done, ctx.Err())
+			return abandon(c, ctx, cancel, h, st, done, ctx.Err())
 		case <-expired:
 			c.mu.Lock()
 			rem := st.deadlineAt.Sub(c.clock.Now())
@@ -244,15 +287,17 @@ func runCall[T any](c *remoteCaller, ctx context.Context, op opKind, path string
 				arm(rem)
 				continue
 			}
-			return abandon(c, ctx, cancel, op, st, done, timeoutErr(op, path, d))
+			return abandon(c, ctx, cancel, h, st, done, timeoutErr(op, path, d))
 		}
 	}
 }
 
-// finish records a completed call. The ctx of a download stays alive: the
-// returned ReadCloser still reads from it.
-func finish[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFunc, op opKind, o outcome[T]) (T, error) {
-	if o.err != nil || op != opDownload {
+// finish records a completed call. On success a keep hook may take over the
+// cancel func (a download's ctx must outlive the call).
+func finish[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFunc, h hooks[T], o outcome[T]) (T, error) {
+	if o.err == nil && h.keep != nil {
+		o.v = h.keep(o.v, cancel)
+	} else {
 		cancel()
 	}
 	if o.err != nil && ctx.Err() != nil {
@@ -263,12 +308,12 @@ func finish[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFu
 }
 
 // abandon gives up on a running call, unless it finished in the meantime.
-func abandon[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFunc, op opKind, st *callState,
+func abandon[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFunc, h hooks[T], st *callState,
 	done chan outcome[T], cause error) (T, error) {
 	c.mu.Lock()
 	if st.phase == phaseDone {
 		c.mu.Unlock()
-		return finish(c, ctx, cancel, op, <-done)
+		return finish(c, ctx, cancel, h, <-done)
 	}
 	st.phase = phaseAbandoned
 	c.abandoned++
@@ -282,7 +327,15 @@ func abandon[T any](c *remoteCaller, ctx context.Context, cancel context.CancelF
 // record feeds one result to the breaker.
 func (c *remoteCaller) record(ctx context.Context, err error) {
 	cls := classify(ctx, err)
-	c.health.observe(cls, errors.Is(err, ErrRemoteTimeout), causeOf(cls, err))
+	c.health.observe(cls, errors.Is(err, ErrRemoteTimeout), causeOf(cls, err), time.Time{})
+}
+
+// recordLate records the result of an abandoned call that ended on its own. A
+// late unreachable result is stale if a reachable one came back since the
+// call started: it must not reopen a breaker a probe has closed.
+func (c *remoteCaller) recordLate(ctx context.Context, err error, started time.Time) {
+	cls := classify(ctx, err)
+	c.health.observe(cls, errors.Is(err, ErrRemoteTimeout), causeOf(cls, err), started)
 }
 
 func causeOf(cls healthClass, err error) string {

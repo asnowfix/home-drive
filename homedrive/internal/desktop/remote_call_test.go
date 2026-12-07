@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -77,8 +78,8 @@ func TestBoundedCall_CallerCancelReturnsCtxErrUnwrapped(t *testing.T) {
 			defer cancel()
 			release := make(chan struct{})
 			ch := r.start(ctx, opMeta, hang(release))
-			waitFor(t, "call to start", func() bool { return r.clk.Pending() == 1 })
 			if tt.cancel {
+				waitFor(t, "call to start", func() bool { return r.clk.Pending() == 1 })
 				cancel()
 			}
 			if err := recvErr(t, ch); err != tt.want { //nolint:errorlint // must be the unwrapped value
@@ -220,7 +221,7 @@ func TestBoundedCall_ProgressRestartsTheDeadline(t *testing.T) {
 	if err := recvErr(t, ch); !errors.Is(err, ErrRemoteTimeout) {
 		t.Fatalf("got %v, want a timeout at t=9s", err)
 	}
-	close(release)
+	r.finish(t, release)
 }
 
 func TestBoundedCall_ProgressIgnoredWithoutACall(t *testing.T) {
@@ -241,4 +242,84 @@ func TestBoundedCall_NoGoroutineLeak(t *testing.T) {
 	close(release)
 	waitFor(t, "abandoned count to drop", func() bool { return r.c.Abandoned() == 0 })
 	settleGoroutines(t, base)
+}
+
+// ctxProbe is a ReadCloser that records Close.
+type ctxProbe struct{ closed atomic.Int32 }
+
+func (p *ctxProbe) Read([]byte) (int, error) { return 0, io.EOF }
+func (p *ctxProbe) Close() error             { p.closed.Add(1); return nil }
+
+func TestBoundedCall_OpenCtxLivesUntilClose(t *testing.T) {
+	r := newRemoteRig(t, nil)
+	var inner context.Context
+	rc, err := callOpen(r.c, context.Background(), "p", rigCallTimeout, func(ctx context.Context) (io.ReadCloser, error) {
+		inner = ctx
+		return &ctxProbe{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inner.Err() != nil {
+		t.Fatalf("inner ctx ended before Close: %v", inner.Err())
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if inner.Err() == nil {
+		t.Fatal("Close did not cancel the inner ctx")
+	}
+}
+
+func TestBoundedCall_OpenFailureCancelsInnerCtx(t *testing.T) {
+	r := newRemoteRig(t, nil)
+	var inner context.Context
+	_, err := callOpen(r.c, context.Background(), "p", rigCallTimeout, func(ctx context.Context) (io.ReadCloser, error) {
+		inner = ctx
+		return nil, &apiErr{404}
+	})
+	if err == nil || inner.Err() == nil {
+		t.Fatalf("err = %v, inner ctx err = %v; want a failure and a cancelled ctx", err, inner.Err())
+	}
+}
+
+func TestBoundedCall_LateOpenIsClosed(t *testing.T) {
+	r := newRemoteRig(t, nil)
+	release := make(chan struct{})
+	p := &ctxProbe{}
+	ch := make(chan error, 1)
+	go func() {
+		_, err := callOpen(r.c, context.Background(), "p", rigCallTimeout, func(context.Context) (io.ReadCloser, error) {
+			<-release
+			return p, nil
+		})
+		ch <- err
+	}()
+	waitFor(t, "deadline timer", func() bool { return r.clk.Pending() == 1 })
+	r.clk.Advance(rigCallTimeout)
+	if err := recvErr(t, ch); !errors.Is(err, ErrRemoteTimeout) {
+		t.Fatalf("got %v", err)
+	}
+	r.finish(t, release)
+	waitFor(t, "late ReadCloser to be closed", func() bool { return p.closed.Load() == 1 })
+}
+
+func TestBoundedCall_CallTimeoutZeroMeansNoDeadline(t *testing.T) {
+	r := newRemoteRig(t, func(o *remoteOptions) { o.CallTimeout = 0 })
+	r.open(t)
+	r.clk.Advance(rigProbeInterval)
+	release := make(chan struct{})
+	ch := make(chan error, 1)
+	go func() { ch <- r.c.call(context.Background(), opMeta, "p", 0, hang(release)) }()
+	waitFor(t, "probe slot timer", func() bool { return r.clk.Pending() == 1 })
+	// The slot comes back after one probe interval even though the call has
+	// no deadline, so the mount can recover while that call hangs.
+	r.clk.Advance(rigProbeInterval)
+	if err := r.c.call(context.Background(), opMeta, "p", 0, failWith(nil)); err != nil {
+		t.Fatalf("probe after the slot hold: %v", err)
+	}
+	close(release)
+	if err := recvErr(t, ch); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -67,7 +68,7 @@ func TestBreaker_FailsFastWithOneProbePerInterval(t *testing.T) {
 	if err := r.c.call(context.Background(), opMeta, "p", rigCallTimeout, count); !errors.Is(err, ErrDriveUnreachable) {
 		t.Fatalf("second call while probing: %v", err)
 	}
-	close(release)
+	r.finish(t, release)
 	if err := recvErr(t, probe); err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -127,7 +128,7 @@ func TestBreaker_ProbeSlotReleasedAtCallTimeout(t *testing.T) {
 			if err != nil || started.Load() != 1 {
 				t.Fatalf("second probe after call_timeout: err = %v, started = %d", err, started.Load())
 			}
-			close(release)
+			r.finish(t, release)
 			<-ch
 		})
 	}
@@ -149,7 +150,7 @@ func TestBreaker_UploadNeverTakesTheProbeSlot(t *testing.T) {
 	if err := r.c.call(context.Background(), opMeta, "p", rigCallTimeout, failWith(nil)); err != nil {
 		t.Fatalf("probe while an upload runs: %v", err)
 	}
-	close(release)
+	r.finish(t, release)
 	if err := recvErr(t, up); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
@@ -211,7 +212,7 @@ func TestBreaker_UploadProbeTimesOutAndFreesTheSlot(t *testing.T) {
 	if err := recvErr(t, ch); !errors.Is(err, ErrDriveUnreachable) || ran.Load() != 0 {
 		t.Fatalf("err = %v, ran = %d; want ErrDriveUnreachable and the upload not started", err, ran.Load())
 	}
-	close(release)
+	r.finish(t, release)
 }
 
 func TestBreaker_ClosesOnLateSuccess(t *testing.T) {
@@ -226,7 +227,7 @@ func TestBreaker_ClosesOnLateSuccess(t *testing.T) {
 	if !r.c.health.isOpen() {
 		t.Fatal("a timeout with no earlier answer must open the breaker")
 	}
-	close(release) // the abandoned call completes after all
+	r.finish(t, release) // the abandoned call completes after all
 	waitFor(t, "breaker to close", func() bool { return !r.c.health.isOpen() })
 }
 
@@ -259,7 +260,7 @@ func TestBreaker_TimeoutAfterRecentReachableResultStaysClosed(t *testing.T) {
 			if got := r.c.health.isOpen(); got != tt.wantOpen {
 				t.Fatalf("open = %v, want %v", got, tt.wantOpen)
 			}
-			close(release)
+			r.finish(t, release)
 		})
 	}
 }
@@ -297,5 +298,60 @@ func TestBreaker_CallerCancelNeverMovesState(t *testing.T) {
 	if !r.c.health.isOpen() {
 		t.Fatal("a cancelled probe closed the breaker")
 	}
-	close(release)
+	r.finish(t, release)
+}
+
+func TestBreaker_LateUnreachableResultIsStale(t *testing.T) {
+	r := newRemoteRig(t, nil)
+	release := make(chan struct{})
+	var ended atomic.Bool
+	ch := r.start(context.Background(), opMeta, func(context.Context) error {
+		<-release
+		ended.Store(true)
+		return syscall.ECONNREFUSED
+	})
+	waitFor(t, "deadline timer", func() bool { return r.clk.Pending() == 1 })
+	r.clk.Advance(rigCallTimeout) // A times out and opens the breaker
+	if err := recvErr(t, ch); !errors.Is(err, ErrRemoteTimeout) {
+		t.Fatalf("got %v", err)
+	}
+	r.clk.Advance(rigProbeInterval)
+	if err := r.c.call(context.Background(), opMeta, "p", rigCallTimeout, failWith(nil)); err != nil {
+		t.Fatalf("probe: %v", err) // closes the breaker
+	}
+	r.clk.Advance(time.Second)
+	r.finish(t, release) // A's late refusal started before the probe's answer
+	waitFor(t, "late result", func() bool { return ended.Load() })
+	time.Sleep(20 * time.Millisecond)
+	if r.c.health.isOpen() {
+		t.Fatal("a stale late failure reopened the breaker")
+	}
+}
+
+func TestBreaker_OnChangeIsSerializedInStateOrder(t *testing.T) {
+	r := newRemoteRig(t, nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				r.c.health.observe(classReachable, false, "x", time.Time{})
+				r.c.health.observe(classUnreachable, false, "x", time.Time{})
+			}
+		}()
+	}
+	wg.Wait()
+	got := r.Changes()
+	if len(got) == 0 {
+		t.Fatal("no callbacks")
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i] == got[i-1] {
+			t.Fatalf("callbacks duplicated or out of order at %d: %v", i, got[i-1:i+1])
+		}
+	}
+	if reach, _, _ := r.c.health.Reachability(); reach == nil || got[len(got)-1] != *reach {
+		t.Fatalf("last callback %v disagrees with state %v", got[len(got)-1], reach)
+	}
 }

@@ -49,6 +49,8 @@ type remoteHealth struct {
 	// the first result, which moves reachable from unknown to known).
 	onChange func(reachable bool, cause string)
 
+	cbMu sync.Mutex // serializes observe, hence onChange, in state order
+
 	mu        sync.Mutex
 	known     bool // a reachable or unreachable result has been seen
 	open      bool // breaker open: Drive considered unreachable
@@ -101,11 +103,14 @@ func (h *remoteHealth) admit() (admission, bool) {
 	h.probeSeq++
 	h.lastProbe = h.clock.Now()
 	a := admission{probe: true, seq: h.probeSeq}
-	if h.callTimeout > 0 {
-		// The slot is never held longer than call_timeout, whatever happens
-		// to the call (a listing's deadline resets between batches).
-		h.probeTmr = h.clock.AfterFunc(h.callTimeout, func() { h.release(a) })
+	// The slot is never held longer than call_timeout, whatever happens to
+	// the call (a listing's deadline resets between batches). With the bound
+	// disabled (call_timeout 0) the hold is one probe interval instead.
+	hold := h.callTimeout
+	if hold <= 0 {
+		hold = h.probeInterval
 	}
+	h.probeTmr = h.clock.AfterFunc(hold, func() { h.release(a) })
 	return a, true
 }
 
@@ -128,10 +133,17 @@ func (h *remoteHealth) release(a admission) {
 // observe records one call result. timeout marks an ErrRemoteTimeout, which
 // rule M3 ignores when a reachable result came back within the last
 // call_timeout: throttling is not an outage.
-func (h *remoteHealth) observe(class healthClass, timeout bool, cause string) {
+//
+// since is the start of an abandoned call reporting late: its unreachable
+// result is ignored if a reachable one arrived after since (zero: no check).
+// Callbacks are serialized, in state order, under cbMu, so a subscriber never
+// sees a stale value last.
+func (h *remoteHealth) observe(class healthClass, timeout bool, cause string, since time.Time) {
 	if class == classNeutral {
 		return
 	}
+	h.cbMu.Lock()
+	defer h.cbMu.Unlock()
 	h.mu.Lock()
 	now := h.clock.Now()
 	wasOpen, wasKnown := h.open, h.known
@@ -139,6 +151,10 @@ func (h *remoteHealth) observe(class healthClass, timeout bool, cause string) {
 		h.lastOK = now
 		h.open = false
 	} else {
+		if !since.IsZero() && h.lastOK.After(since) {
+			h.mu.Unlock()
+			return
+		}
 		if timeout && !h.lastOK.IsZero() && now.Sub(h.lastOK) < h.callTimeout {
 			h.mu.Unlock()
 			return

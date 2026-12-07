@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -54,6 +55,9 @@ func TestClassify_Table(t *testing.T) {
 		{"ENETUNREACH in SyscallError", context.Background(), os.NewSyscallError("connect", syscall.ENETUNREACH), classUnreachable},
 		{"EHOSTUNREACH", context.Background(), fmt.Errorf("w: %w", syscall.EHOSTUNREACH), classUnreachable},
 		{"ETIMEDOUT", context.Background(), syscall.ETIMEDOUT, classUnreachable},
+		{"url.Error around EOF", context.Background(), &url.Error{Op: "Get", URL: "https://x", Err: io.EOF}, classUnreachable},
+		{"url.Error around unexpected EOF", context.Background(), &url.Error{Op: "Get", URL: "https://x", Err: fmt.Errorf("w: %w", io.ErrUnexpectedEOF)}, classUnreachable},
+		{"bare EOF is a local layer", context.Background(), io.EOF, classReachable},
 		{"google 404", context.Background(), &apiErr{404}, classReachable},
 		{"google 403", context.Background(), &apiErr{403}, classReachable},
 		{"google 500", context.Background(), fmt.Errorf("w: %w", &apiErr{500}), classReachable},

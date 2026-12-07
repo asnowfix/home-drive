@@ -3,7 +3,9 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/url"
 	"syscall"
 )
 
@@ -58,7 +60,9 @@ var connErrnos = []error{
 //  3. ErrRemoteTimeout: unreachable (rule M3 is applied by remoteHealth).
 //  4. a *net.OpError or *net.DNSError anywhere in the chain: unreachable.
 //  5. any net.Error in the chain with Timeout() true: unreachable.
-//  6. a connection errno: unreachable.
+//  6. a connection errno, or io.EOF / io.ErrUnexpectedEOF inside a *url.Error
+//     (a connection dropped mid-request): unreachable. Known gap, for M1:
+//     the http2 "client connection lost" string error.
 //  7. anything else, including Google API errors with an HTTP status and an
 //     OAuth invalid_grant wrapped in a *url.Error: reachable.
 //
@@ -79,6 +83,11 @@ func classify(ctx context.Context, err error) healthClass {
 	}
 	var op *net.OpError
 	var dns *net.DNSError
+	var ue *url.Error
+	// A connection dropped mid-request surfaces as EOF around the transport.
+	if errors.As(err, &ue) && (errors.Is(ue.Err, io.EOF) || errors.Is(ue.Err, io.ErrUnexpectedEOF)) {
+		return classUnreachable
+	}
 	if errors.As(err, &op) || errors.As(err, &dns) || chainHasTimeout(err) {
 		return classUnreachable
 	}

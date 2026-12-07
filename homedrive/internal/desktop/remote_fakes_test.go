@@ -162,3 +162,11 @@ func settleGoroutines(t *testing.T, base int) {
 }
 
 func goroutineCount() int { return runtime.NumGoroutine() }
+
+// finish releases hung inner calls and waits until none is left abandoned, so
+// the next test's goroutine baseline is clean.
+func (r *remoteRig) finish(t *testing.T, release chan struct{}) {
+	t.Helper()
+	close(release)
+	waitFor(t, "abandoned count to drop", func() bool { return r.c.Abandoned() == 0 })
+}
