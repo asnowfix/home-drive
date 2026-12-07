@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	rclonefs "github.com/rclone/rclone/fs"
@@ -18,8 +17,7 @@ import (
 // every remote call of desktop mode, D4's conflict calls included, is bounded.
 //
 // The fs.Object half (Open, Update, Remove, SetModTime) is boundedObject
-// (#258): until then the objects it returns are the inner ones and their
-// methods are not bounded.
+// (remote_boundobj.go): every object boundedFs returns is wrapped in one.
 //
 // It exposes PutUnchecked (D4 uploads a remote-newer copy with it), Shutdown
 // and CleanUp. GuardFs does not expose PutUnchecked itself, and boundedFs is
@@ -82,7 +80,7 @@ func (b *boundedFs) NewObject(ctx context.Context, remote string) (rclonefs.Obje
 		return b.inner.NewObject(ctx, remote)
 	})
 	b.unknown.observe(ctx, remote, err)
-	return o, err
+	return b.wrap(o), err
 }
 
 // List implements fs.Fs. Drive lists by pages (ListP): the deadline restarts
@@ -91,7 +89,8 @@ func (b *boundedFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, 
 	lp, ok := b.inner.(rclonefs.ListPer)
 	if !ok {
 		return callValue(b.c, ctx, opList, dir, b.d, func(ctx context.Context) (rclonefs.DirEntries, error) {
-			return b.inner.List(ctx, dir)
+			e, err := b.inner.List(ctx, dir)
+			return b.wrapEntries(e), err
 		}, nil)
 	}
 	return callValue(b.c, ctx, opList, dir, b.d, func(ctx context.Context) (rclonefs.DirEntries, error) {
@@ -100,41 +99,12 @@ func (b *boundedFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, 
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			out = append(out, e...)
+			out = append(out, b.wrapEntries(e)...)
 			progress(ctx)
 			return nil
 		})
 		return out, err
 	}, nil)
-}
-
-// pageGate hands the batches of an abandoned listing to nobody: once closed,
-// forward refuses, and close waits for a forward in progress. The gate is
-// closed by the abandon hook, before the inner ctx is cancelled, so a page
-// cannot reach the caller once the call has failed. Time spent in the
-// caller's callback counts against the listing deadline (the VFS callback only
-// queues the entries).
-type pageGate struct {
-	mu     sync.Mutex
-	closed bool
-}
-
-func (g *pageGate) forward(ctx context.Context, cb rclonefs.ListRCallback, e rclonefs.DirEntries) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed || ctx.Err() != nil {
-		return ErrRemoteTimeout
-	}
-	progress(ctx)
-	err := cb(e)
-	progress(ctx)
-	return err
-}
-
-func (g *pageGate) close() {
-	g.mu.Lock()
-	g.closed = true
-	g.mu.Unlock()
 }
 
 // stream runs a callback-style listing under the listing deadline.
@@ -143,7 +113,7 @@ func (b *boundedFs) stream(ctx context.Context, dir string, cb rclonefs.ListRCal
 	var g pageGate
 	defer g.close()
 	_, err := callHooked(b.c, ctx, opList, dir, b.d, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, run(ctx, func(e rclonefs.DirEntries) error { return g.forward(ctx, cb, e) })
+		return struct{}{}, run(ctx, func(e rclonefs.DirEntries) error { return g.forward(ctx, cb, b.wrapEntries(e)) })
 	}, hooks[struct{}]{onAbandon: g.close})
 	return err
 }
@@ -172,9 +142,10 @@ func (b *boundedFs) ListR(ctx context.Context, dir string, callback rclonefs.Lis
 
 // Put implements fs.Fs: upload class, no total deadline.
 func (b *boundedFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) (rclonefs.Object, error) {
-	return callValue(b.c, ctx, opUpload, src.Remote(), 0, func(ctx context.Context) (rclonefs.Object, error) {
+	o, err := callValue(b.c, ctx, opUpload, src.Remote(), 0, func(ctx context.Context) (rclonefs.Object, error) {
 		return b.inner.Put(ctx, in, src, options...)
 	}, nil)
+	return b.wrap(o), err
 }
 
 // PutUnchecked implements fs.PutUncheckeder: upload class.
@@ -183,9 +154,10 @@ func (b *boundedFs) PutUnchecked(ctx context.Context, in io.Reader, src rclonefs
 	if !ok {
 		return nil, rclonefs.ErrorNotImplemented
 	}
-	return callValue(b.c, ctx, opUpload, src.Remote(), 0, func(ctx context.Context) (rclonefs.Object, error) {
+	o, err := callValue(b.c, ctx, opUpload, src.Remote(), 0, func(ctx context.Context) (rclonefs.Object, error) {
 		return do.PutUnchecked(ctx, in, src, options...)
 	}, nil)
+	return b.wrap(o), err
 }
 
 // Mkdir implements fs.Fs.
@@ -216,7 +188,9 @@ func (b *boundedFs) Move(ctx context.Context, src rclonefs.Object, remote string
 	if err := b.refuseUnknown("move", remote); err != nil {
 		return nil, err
 	}
-	return meta(b, ctx, remote, func(ctx context.Context) (rclonefs.Object, error) { return do.Move(ctx, src, remote) })
+	src = unwrapBounded(src)
+	o, err := meta(b, ctx, remote, func(ctx context.Context) (rclonefs.Object, error) { return do.Move(ctx, src, remote) })
+	return b.wrap(o), err
 }
 
 // Copy implements fs.Copier.
@@ -228,7 +202,9 @@ func (b *boundedFs) Copy(ctx context.Context, src rclonefs.Object, remote string
 	if err := b.refuseUnknown("copy", remote); err != nil {
 		return nil, err
 	}
-	return meta(b, ctx, remote, func(ctx context.Context) (rclonefs.Object, error) { return do.Copy(ctx, src, remote) })
+	src = unwrapBounded(src)
+	o, err := meta(b, ctx, remote, func(ctx context.Context) (rclonefs.Object, error) { return do.Copy(ctx, src, remote) })
+	return b.wrap(o), err
 }
 
 // DirMove implements fs.DirMover. Drive wants its own *Fs as src.
