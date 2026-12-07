@@ -202,7 +202,7 @@ Why each step exists (verified unless marked):
   source's metadata first; if `Dirty`, it stores the source's base as the
   snapshot of the destination path. `Item.rename` does not call `_save`, so the
   on-disk metadata may lag the in-memory one until the next save (**not
-  established**; the snapshot makes it irrelevant).
+  established**; C5 confirmed it is stale, section 14; the snapshot makes it irrelevant).
 - **Touch of a dirty file (M2).** `File.SetModTime` updates the cache item first
   (file.go:461-462, recomputing the fingerprint from `item.o`), then
   `_applyPendingModTime` calls the remote `SetModTime` by ID (494) and recomputes
@@ -220,7 +220,7 @@ Why each step exists (verified unless marked):
   the VFS listed a newer remote, `item.o` becomes the newer object; a later touch
   recomputes the base from it at file.go:462, before GuardFs sees anything. The
   conflict is then missed. It needs a re-open, a remote change and a touch in one
-  write-back window. Snapshots are also lost on restart. C5 records both.
+  write-back window. Snapshots are also lost on restart. C5 measured both: with rclone v1.76.0 there is no loss on re-open plus touch, and a restart is covered by the item metadata (section 14).
 
 **Deviation from #179 (needs the maintainer's agreement, principal decision 3).**
 AC 1 asks for a store journal written on download with `remote_id`. This design
@@ -351,7 +351,7 @@ Accepted behaviour until the re-list (minor m2): the mount still shows the local
 content at `P`, while `Remove` and rename act on the winner, so deleting `P` in
 that window sends the winner to the Drive trash (the local content is safe in the
 copy). A program with `P` open keeps reading the local content. **Not
-established:** time from resolution to the winner being served; C5 measures it.
+established:** time from resolution to the winner being served; C5 measured 3 to 14 ms (section 14).
 
 #### 6.5.3 Remote deleted or renamed while dirty
 
@@ -583,7 +583,51 @@ Open for the maintainer:
 3. Accept the "no base" mtime rule and its residual miss (6.4)?
 4. Google Docs edits: leave them failing, or save them as a copy (out of scope as written)?
 
-Not established, settled in C5: time until the winner is served after a
-remote-newer resolution; whether `Item.rename` leaves on-disk metadata stale until
-the next save; the base loss on re-open plus touch (6.3); behaviour under clock
-skew for the "no base" rule.
+Settled in C5 (issue #248; `conflict_rclone_test.go`,
+`conflict_rclone_more_test.go`, `conflict_rclone_cache_test.go`). Method: a real
+`vfs.New` (cache mode full, rclone v1.76.0) over the local backend wrapped in
+`GuardFs`; "Drive" edits are made in the backing directory. The test remote
+adds what the local backend lacks and Drive has: server-side `Copy`, in-place
+uploads (the local backend uploads to a `.partial` name and renames, which
+bypasses `Put`/`Update`), MD5 only, and objects whose size, mtime and MD5 are
+frozen when listed. No live Drive and no FUSE mount.
+
+- **Time until the winner is served after a remote-newer resolution:** 3 to
+  14 ms from the `conflict.resolved` event to the first read returning the
+  winner (16 runs, with and without `-race`; always the first read). The
+  control without `InjectChange` serves the local content indefinitely
+  (checked for 0.5 s), so the injection is what makes it converge. A Drive
+  remote adds its directory listing and the winner's download. The writeback
+  queue was empty (0 queued, 0 in progress) at that point.
+- **Does `Item.rename` leave the on-disk metadata stale:** yes. Right after
+  `Dir.Rename` of a dirty file the metadata file at the new name still holds
+  the pre-rename fingerprint; the next save (here, closing a handle) writes
+  the fingerprint recomputed from the object `Move` returned, which is the
+  remote edit's. The snapshot (6.3) is what keeps the base: the conflict was
+  found with `base_source=snapshot`.
+- **Base loss on re-open plus touch (6.3): does not occur in v1.76.0.** After
+  a remote change, a re-list (`InjectChange`), a re-open of the dirty file and
+  a touch, the item keeps its fingerprint and the conflict is found
+  (`base_source=item`). `_applyPendingModTime` (vfs/file.go) no longer
+  recomputes the item's fingerprint after the remote `SetModTime`, so the
+  "file.go:462 / 500-501" reading in 6.3 does not match this version.
+- **Touch of a dirty file:** the remote mtime is unchanged by the touch; the
+  touch time travels with the upload and decides `newer_wins`.
+- **Restart:** a dirty item survives `VFS.Shutdown` and a new `vfs.New`; with
+  the guard's tables empty the base comes from the item metadata and the
+  conflict is found.
+- **Cache layout:** `diskCache` `path` and `pathMeta`, every cache file path
+  and every fingerprint are identical with and without `GuardFs`.
+
+New finding, not a design error: an atomic save (rename over `P`) within
+`--vfs-handle-caching` (default 5 s) of the last read of `P`. The old item of
+`P` is still open; when it closes, `Item._actualClose` sets the mtime of the
+cache file at `P` from the old remote object and saves the old item's metadata
+over the renamed one's (the dirty flag reads false for a moment). The upload
+then carries the old file's mtime, so `newer_wins` can pick the remote over a
+fresh save. The tests wait out the handle-caching window before the rename to
+test the guard rather than this rclone race. Not fixed here.
+
+Not measured: behaviour under clock skew for the "no base" rule (not in #248's
+list; the rule compares the remote mtime with the cache file's mtime plus one
+second, so a remote clock more than one second ahead counts as a change).
