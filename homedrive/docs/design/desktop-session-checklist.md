@@ -310,6 +310,56 @@ now.
    `rc lsf "$R" | grep -q '^offline.txt$'` succeeds (the trial saw up to 5 min
    of backoff). Then `time cat "$MP/offline-probe.txt"` succeeds.
 
+**J. Trash guard (D2, #262).** Needs D2 (#252) merged into the build under
+test (S7). Without it, "Move to Trash" succeeds and creates `.Trash-<uid>` on
+Drive. The guard hides `.Trash` and `.Trash-<digits>` at the mount root and
+refuses to create them (`EPERM`), so GLib cannot create its trash folder. This
+test opens Files, so run it after H. The mount root is the root of `$R`, so
+Drive and the mount are checked at the same level.
+
+1. Baseline and fixtures. The first `rc lsf` must not list a trash folder. If
+   one exists from an earlier run, record it: the guard only hides existing
+   folders, so it stays on Drive.
+
+   ```bash
+   date -Is > "$T/J.t0"
+   rc lsf "$R" | grep -E '^\.Trash' ; echo "baseline grep rc=$?"   # rc=1 expected
+   echo j1 > "$MP/trash-j1.txt"; echo j2 > "$MP/trash-j2.txt"; echo j3 > "$MP/trash-j3.txt"
+   sleep 8; rc lsf "$R" | grep -c '^trash-j'                       # expect 3
+   ```
+
+2. Files. Open `$MP` in GNOME Files, right-click `trash-j1.txt` and choose
+   "Move to Trash". Expect:
+   - Files says the file cannot be moved to the trash, or offers "Delete
+     permanently". Record the exact wording. Choose Cancel for now;
+   - `ls -a "$MP" | grep -c '^\.Trash'` prints `0`;
+   - `rc lsf "$R" | grep -E '^\.Trash'` prints nothing, and `trash-j1.txt` is
+     still listed by `rc lsf "$R"`.
+3. Terminal. Run `gio trash "$MP/trash-j2.txt"; echo rc=$?`. Expect an error
+   and a non-zero rc (record the message), the file still present, and the same
+   two empty `.Trash` checks as in step 2.
+4. Delete permanently. In Files, right-click `trash-j1.txt` again and choose
+   "Delete permanently" (or press Shift+Delete) and confirm. Then run:
+
+   ```bash
+   sleep 8
+   ls "$MP" | grep -c '^trash-j1.txt$'                       # expect 0
+   rc lsf "$R" | grep -c '^trash-j1.txt$'                    # expect 0
+   rc lsf "$R" --drive-trashed-only | grep '^trash-j1.txt$'  # see below
+   rc lsf "$R" | grep -E '^\.Trash'                          # expect nothing
+   ```
+
+   Expected: the file is in the Drive trash, not hard-deleted, because the
+   Drive backend's `use_trash` defaults to true (rclone `backend/drive`; the
+   design notes in `desktop-guardfs.md` section 5.8 and `desktop-mode.md` list
+   it as inferred, and no override was found in homedrive's desktop code). If
+   the `--drive-trashed-only` line prints nothing, the file was hard-deleted:
+   record that as a finding and do not assume either outcome. Also record
+   whether `trash-j1.txt` shows under "Trash" in the Drive web UI, if you look.
+5. Leave `trash-j2.txt` and `trash-j3.txt`; the final `rc purge` removes them.
+   Record whether any `.Trash` name ever showed up on Drive or at `$MP`: that
+   is a failure of #262.
+
 **Optional.**
 
 - **I1.** Log in with networking off, then turn it on. Record the time until
@@ -330,6 +380,7 @@ now.
 | Test | Stop duration | `lazy` / `flush_timed_out` | `Killing`? | Upload / re-upload delay | md5 ok, duplicates | Slept? Freeze lines | `cat` rc | Mount after | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | A, B, C, D, E, F, G1–G4, H | | | | | | | | | |
+| J (trash guard, #262): Files message, `gio trash` rc and message, `.Trash*` on Drive / at `$MP` (expect none), `--drive-trashed-only` lists the file? | | | | | | | | | |
 
 Also attach `~/hd-d3-before.txt` and the decision (S0 or D3.4), with the line
 that decided it.
