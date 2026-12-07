@@ -8,6 +8,8 @@ import (
 
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
 
 // guardObject wraps a remote object. The VFS reads File.o concurrently with
@@ -102,7 +104,14 @@ func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.Obj
 }
 
 // Remove implements fs.Object.
-func (o *guardObject) Remove(ctx context.Context) error { return o.identity().Remove(ctx) }
+func (o *guardObject) Remove(ctx context.Context) error {
+	id := o.identity()
+	err := id.Remove(ctx)
+	if err == nil {
+		o.g.emitRemoved(id.Remote(), feed.KindItem)
+	}
+	return err
+}
 
 // ID implements fs.IDer.
 func (o *guardObject) ID() string {

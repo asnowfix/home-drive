@@ -55,7 +55,8 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	}
 	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
 	// sees an upload before it happens (desktop-conflicts.md section 5).
-	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, NewGuardFs(ctx, f), mountOptions(spec), vfsOptions(spec))
+	guard := NewGuardFs(ctx, f)
+	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vfsOptions(spec))
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.
 	if _, err := mp.Mount(); err != nil {
@@ -70,7 +71,7 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 		}
 		return nil, err
 	}
-	return &rcloneMount{mp: mp}, nil
+	return &rcloneMount{mp: mp, guard: guard}, nil
 }
 
 var (
@@ -137,7 +138,13 @@ func mountOptions(spec Spec) *mountlib.Options {
 }
 
 // rcloneMount adapts a mountlib.MountPoint to Mount.
-type rcloneMount struct{ mp *mountlib.MountPoint }
+type rcloneMount struct {
+	mp    *mountlib.MountPoint
+	guard *GuardFs
+}
+
+// Guard returns the GuardFs the VFS runs over (see guardProvider).
+func (m *rcloneMount) Guard() *GuardFs { return m.guard }
 
 func (m *rcloneMount) Busy() bool { return m.mp.VFS.Busy() }
 
