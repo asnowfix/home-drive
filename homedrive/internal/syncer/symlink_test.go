@@ -349,3 +349,37 @@ func TestBisync_Symlinks_NotDeletedFromDrive(t *testing.T) {
 		t.Errorf("downloads = %v, want none (no write through the link)", remote.downloadedFiles)
 	}
 }
+
+// The push path: neither a symlink event nor an event for a path below a
+// symlinked directory is ever copied to Drive, and each is logged at ERROR.
+func TestSyncer_SymlinkedDir_NotPushed(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"LinkItself", "link"},
+		{"BelowLink", "link/victim.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, _ := escapeFixture(t)
+			remote := newMockRemoteFS()
+			var logBuf bytes.Buffer
+			log := slog.New(slog.NewJSONHandler(&logBuf, nil))
+			cfg := DefaultConfig()
+			cfg.LocalRoot = root
+			s := New(cfg, remote, newMockStore(), newMockAuditLogger(), newMockPublisher(), log,
+				WithSleepFunc(noSleep), WithSymlinkTracker(NewSymlinkTracker(log)))
+			events := make(chan Event, 1)
+			events <- Event{Path: tt.path, Op: OpWrite, At: time.Now()}
+			runSyncer(t, s, events, make(chan DirRename), func() {})
+
+			if got := remote.getCopyCalls(); len(got) != 0 {
+				t.Errorf("CopyFile calls = %v, want none", got)
+			}
+			if !strings.Contains(logBuf.String(), `"level":"ERROR"`) {
+				t.Errorf("no ERROR logged; log: %s", logBuf.String())
+			}
+		})
+	}
+}
