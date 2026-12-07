@@ -14,6 +14,7 @@ import (
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
 
 	rclonefs "github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/hash"
 )
 
 // errNoSuffix is returned when the ".old.<N>" format could not be compiled.
@@ -125,7 +126,7 @@ func (g *GuardFs) keepLocalAside(ctx context.Context, plan oldPlan, in io.Reader
 	}
 	// dst is rebased to the winner: a bad copy reaching operations.Copy's
 	// verify would make it trash the winner by ID. Check here instead.
-	if !sameContent(ctx, o, src) {
+	if !copyMatches(ctx, o, src) {
 		if rerr := o.Remove(ctx); rerr != nil {
 			slog.Warn("could not remove a corrupt conflict copy", "op", "conflict", "old_path", plan.path, "error", rerr)
 		}
@@ -140,6 +141,22 @@ func (g *GuardFs) truncated(t time.Time) time.Time {
 		return t.Truncate(p)
 	}
 	return t
+}
+
+// copyMatches reports whether a freshly uploaded copy has src's content:
+// the sizes are equal, and the MD5s are equal when both are known. Unlike
+// sameContent it does not fail on a missing hash: a copy we just wrote is not
+// removed because the remote reported no MD5.
+func copyMatches(ctx context.Context, o rclonefs.Object, src rclonefs.ObjectInfo) bool {
+	if o.Size() != src.Size() {
+		return false
+	}
+	oh, err := o.Hash(ctx, hash.MD5)
+	if err != nil || oh == "" {
+		return true
+	}
+	sh, err := src.Hash(ctx, hash.MD5)
+	return err != nil || sh == "" || sh == oh
 }
 
 // keepModified resolves delete-vs-modify (design 6.5.3): the remote file is
@@ -194,8 +211,12 @@ func (g *GuardFs) planOld(ctx context.Context, c *guardCache, p string, loser rc
 			return true
 		}
 		st := c.probe.Lookup(n).State
-		// Unknown too: rclone may cache a name under an encoded form.
-		return st != cacheprobe.None
+		// Unknown is taken too (torn or unreadable metadata), except for a
+		// name cacheprobe can never map: it answers Unknown for all of them,
+		// which would leave no free N. For those the Drive listing and the
+		// in-flight set decide; residual: a dirty local .old.<N> of such a
+		// name that is not uploaded yet goes unseen.
+		return st != cacheprobe.None && (st != cacheprobe.Unknown || cacheprobe.Encodable(n))
 	}
 	old, release, err := g.conf.claim(m, p, inUse)
 	if err != nil {

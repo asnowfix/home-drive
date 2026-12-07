@@ -439,3 +439,54 @@ func TestGuard_Conflict_LocalNewer_NoPathInjection(t *testing.T) {
 		t.Errorf("injected %v: the path itself keeps its object when the local edit wins", r.injected)
 	}
 }
+
+// TestGuard_OldN_NonEncodablePath: cacheprobe answers Unknown for names it
+// cannot map; they must still get a free .old.<N> (no cap, no hang).
+func TestGuard_OldN_NonEncodablePath(t *testing.T) {
+	r := newResolveEnv(t)
+	const p = "ctl\x01.txt"
+	now := time.Now()
+	r.f.seed(p, "remote edit", now.Add(time.Hour))
+	r.item(t, p, "", true)
+	r.cacheFile(t, p, localEdit)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.copyThrough(nil, fakeSrc{remote: p, modTime: now, data: localEdit})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("resolution did not finish: no free .old.<N> found")
+	}
+	if c, ok := r.content(p + ".old.1"); !ok || c != localEdit {
+		t.Errorf("%q = %q, %v", p+".old.1", c, ok)
+	}
+}
+
+func TestCopyMatches_Cases(t *testing.T) {
+	f := newFakeDriveFs()
+	src := fakeSrc{remote: "a", data: localEdit}
+	sum := sumMD5([]byte(localEdit), false)
+	n := int64(len(localEdit))
+	tests := []struct {
+		name string
+		o    *fakeDriveObject
+		want bool
+	}{
+		{"same size and MD5", &fakeDriveObject{f: f, size: n, md5: sum}, true},
+		{"no remote MD5", &fakeDriveObject{f: f, size: n}, true},
+		{"size differs", &fakeDriveObject{f: f, size: n + 1, md5: sum}, false},
+		{"MD5 differs", &fakeDriveObject{f: f, size: n, md5: sumMD5([]byte("x"), false)}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := copyMatches(context.Background(), tt.o, src); got != tt.want {
+				t.Errorf("copyMatches = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
