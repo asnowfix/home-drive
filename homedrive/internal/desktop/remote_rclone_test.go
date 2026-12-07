@@ -51,6 +51,9 @@ func newVFSRig(t *testing.T) *vfsRig {
 	opt := vfsOptions(spec)
 	opt.WriteBack = rclonefs.Duration(100 * time.Millisecond)
 	v := vfs.New(context.Background(), g, opt)
+	if !g.attachVFS(v.Stats(), opt.FastFingerprint) { // as the mounter does: uploads need it
+		t.Fatal("the VFS reports no cache metadata path")
+	}
 	r := &vfsRig{t: t, h: h, g: g, v: v}
 	t.Cleanup(func() {
 		h.unhang()

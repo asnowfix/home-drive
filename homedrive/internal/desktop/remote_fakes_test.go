@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
+
 	rclonefs "github.com/rclone/rclone/fs"
 )
 
@@ -342,6 +344,8 @@ func newBoundedRig(t *testing.T) *boundedRig {
 		t.Fatalf("g.remote is %T, want *boundedFs", r.g.remote)
 	}
 	r.b = b
+	// Uploads need the VFS cache location (D4); an empty fake cache stands in.
+	r.g.cache.Store(&guardCache{probe: cacheprobe.New(t.TempDir()), dataRoot: t.TempDir()})
 	t.Cleanup(func() {
 		r.h.unhang()
 		waitFor(t, "abandoned calls to end", func() bool { return b.c.Abandoned() == 0 })
