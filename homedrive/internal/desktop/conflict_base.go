@@ -109,15 +109,31 @@ func (t *fpTable) del(key string) {
 	}
 }
 
+// delPrefix removes every key equal to dir or below it (dir + "/").
+func (t *fpTable) delPrefix(dir string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, el := range t.idx {
+		if k == dir || strings.HasPrefix(k, dir+"/") {
+			t.ll.Remove(el)
+			delete(t.idx, k)
+		}
+	}
+}
+
 func (t *fpTable) size() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.ll.Len()
 }
 
-// lookupMeta reads the item metadata of path, retrying a torn read.
+// lookupMeta reads the item metadata of path, retrying a torn read. A name
+// cacheprobe cannot map to a metadata file is answered Unknown at once.
 func (c *guardCache) lookupMeta(path string) cacheprobe.Info {
 	var info cacheprobe.Info
+	if !cacheprobe.Encodable(path) {
+		return info
+	}
 	for i := range probeAttempts {
 		if info = c.probe.Lookup(path); info.State != cacheprobe.Unknown {
 			return info
@@ -138,7 +154,9 @@ func (g *GuardFs) baseOf(path string, c *guardCache) (fp, source string) {
 	}
 	info := c.lookupMeta(path)
 	if info.State == cacheprobe.Unknown {
-		slog.Warn("cache metadata unreadable, base falls back", "op", "conflict", "path", path)
+		if cacheprobe.Encodable(path) {
+			slog.Warn("cache metadata unreadable, base falls back", "op", "conflict", "path", path)
+		}
 	} else if info.Fingerprint != "" {
 		return info.Fingerprint, baseItem
 	}
@@ -183,14 +201,13 @@ func (g *GuardFs) isDirty(path string) bool {
 }
 
 // recordTransfer remembers the version of path now on the remote (design
-// 6.3 step 3) and clears the snapshot: an upload that succeeded ends the
-// edit the snapshot belonged to.
+// 6.3 step 3). It leaves snapshots alone: only a successful upload ends the
+// edit a snapshot belongs to, not a re-read.
 func (g *GuardFs) recordTransfer(ctx context.Context, path string, o rclonefs.ObjectInfo) {
 	c := g.cache.Load()
 	if c == nil || o == nil {
 		return
 	}
-	g.snaps.del(path)
 	g.transfers.put(path, rclonefs.Fingerprint(ctx, o, c.fast))
 }
 
@@ -218,7 +235,8 @@ func fpChanged(base, cur string) bool {
 }
 
 // localWriteTime is when the local content was written: the cache file's
-// ctime (design 6.4), which tools that preserve mtimes (rsync -a, cp -p) do
+// ctime (design 6.4; the path is joined with FromSlash only, rclone's OS
+// encoder rewrites a few names that then fall back to the mtime), which tools that preserve mtimes (rsync -a, cp -p) do
 // not carry. When the cache file cannot be statted it falls back to the
 // source's mtime.
 func (c *guardCache) localWriteTime(ctx context.Context, path string, src rclonefs.ObjectInfo) time.Time {

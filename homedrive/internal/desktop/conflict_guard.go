@@ -83,6 +83,7 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 	if err != nil {
 		return nil, err
 	}
+	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
 	g.recordTransfer(ctx, p, o)
 	if dst != nil {
 		dst.rebind(o, nil)
@@ -119,10 +120,9 @@ func (g *GuardFs) decide(ctx context.Context, c *guardCache, p string, cur rclon
 			"op", "conflict", "path", p, "resolution", "delete_vs_modify:keep_modified", "base_source", source)
 		return decDeleted, nil
 	}
-	changed, localT := false, time.Time{}
+	var changed bool
 	if base == "" {
-		localT = c.localWriteTime(ctx, p, src)
-		changed = cur.ModTime(ctx).Sub(localT) > noBaseSlack
+		changed = cur.ModTime(ctx).Sub(c.localWriteTime(ctx, p, src)) > noBaseSlack
 	} else {
 		changed = fpChanged(base, rclonefs.Fingerprint(ctx, cur, c.fast))
 	}

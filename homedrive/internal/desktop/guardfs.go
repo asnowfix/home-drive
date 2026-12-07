@@ -149,7 +149,12 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	if sg, ok := src.(*GuardFs); ok {
 		src = sg.remote
 	}
-	return do.DirMove(ctx, src, srcRemote, dstRemote)
+	err := do.DirMove(ctx, src, srcRemote, dstRemote)
+	if err == nil {
+		g.snaps.delPrefix(srcRemote)
+		g.transfers.delPrefix(srcRemote)
+	}
+	return err
 }
 
 // Purge implements fs.Purger.

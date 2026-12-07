@@ -88,7 +88,7 @@ func (o *guardObject) Storable() bool { return o.identity().Storable() }
 // changes neither the MD5 nor the fingerprint source.
 func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
 	if o.g.isDirty(o.Remote()) {
-		slog.Warn("skipped remote SetModTime of a file with unuploaded changes", "op", "conflict", "path", o.Remote())
+		slog.Debug("skipped remote SetModTime of a file with unuploaded changes", "op", "conflict", "path", o.Remote())
 		return rclonefs.ErrorCantSetModTime
 	}
 	return o.identity().SetModTime(ctx, t)
