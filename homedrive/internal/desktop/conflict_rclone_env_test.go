@@ -104,7 +104,10 @@ func newRealEnv(t *testing.T, seed map[string]string) *realEnv {
 	e.fs = newDriveLikeFs(t, e.remote)
 	e.ev = &stampedEvents{}
 	e.opt = vfsOptions(e.spec)
-	e.opt.HandleCaching = rclonefs.Duration(100 * time.Millisecond) // see pinVFS
+	// 100 ms, not rclone's 5 s default: avoids the rclone race of #288 (an
+	// item closing after a rename over its path stomps the new file's mtime and
+	// metadata). #288 owns the production-value test.
+	e.opt.HandleCaching = rclonefs.Duration(100 * time.Millisecond)
 	e.opt.WriteBack = rclonefs.Duration(time.Second)
 	e.start(true)
 	t.Cleanup(func() { e.v.Shutdown() })

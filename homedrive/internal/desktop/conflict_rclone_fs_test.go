@@ -161,7 +161,10 @@ func (f *driveLikeFs) Copy(ctx context.Context, src rclonefs.Object, remote stri
 	return f.Put(ctx, in, rclonefs.NewOverrideRemote(unsnap(src), remote))
 }
 
-// ChangeNotify never reports anything: tests make "remote" changes behind
+// ChangeNotify never reports anything. This is the riskiest difference from
+// Drive: Drive's poll re-lists changed directories by itself, which makes
+// the re-list-then-touch base loss (#287) more likely there than here, where
+// tests trigger the re-list with InjectChange. Tests make "remote" changes behind
 // the VFS's back and nothing polls. It drains the poll channel.
 func (f *driveLikeFs) ChangeNotify(ctx context.Context, _ func(string, rclonefs.EntryType), poll <-chan time.Duration) {
 	go func() {

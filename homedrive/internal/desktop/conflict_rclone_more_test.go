@@ -100,9 +100,11 @@ func TestGuardRealVFS_TouchDirty(t *testing.T) {
 
 // TestGuardRealVFS_TouchAfterRelist is the "remaining loss of the base" of
 // design 6.3: re-list after a remote change, re-open the dirty file, touch
-// it. With rclone v1.76.0 the item keeps its fingerprint (a touch no longer
-// recomputes it, vfs/file.go _applyPendingModTime), so the conflict is found.
+// it. File.SetModTime reaches Item.setModTime, which recomputes the
+// fingerprint from item.o, and the re-open with I/O made item.o the re-listed
+// object: the base is lost and the conflict missed (#287).
 func TestGuardRealVFS_TouchAfterRelist(t *testing.T) {
+	t.Skip("known failure, see #287")
 	buf := captureLog(t)
 	e := dirtyWithRemoteEdit(t, time.Now().Add(-time.Minute))
 	before := e.probe.Lookup("a.txt").Fingerprint
@@ -119,6 +121,11 @@ func TestGuardRealVFS_TouchAfterRelist(t *testing.T) {
 	}
 	h, err := e.v.OpenFile("a.txt", os.O_RDONLY, 0)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The open is lazy: only I/O makes the handle open the cache item and
+	// set item.o to the re-listed object.
+	if _, err := h.Read(make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.SetModTime(time.Now().Add(time.Minute)); err != nil {

@@ -220,7 +220,7 @@ Why each step exists (verified unless marked):
   the VFS listed a newer remote, `item.o` becomes the newer object; a later touch
   recomputes the base from it at file.go:462, before GuardFs sees anything. The
   conflict is then missed. It needs a re-open, a remote change and a touch in one
-  write-back window. Snapshots are also lost on restart. C5 measured both: with rclone v1.76.0 there is no loss on re-open plus touch, and a restart is covered by the item metadata (section 14).
+  write-back window. Snapshots are also lost on restart. C5 measured both (section 14): the re-open plus touch loss is real (#287), and a restart is covered by the item metadata.
 
 **Deviation from #179 (needs the maintainer's agreement, principal decision 3).**
 AC 1 asks for a store journal written on download with `remote_id`. This design
@@ -605,12 +605,13 @@ frozen when listed. No live Drive and no FUSE mount.
   the fingerprint recomputed from the object `Move` returned, which is the
   remote edit's. The snapshot (6.3) is what keeps the base: the conflict was
   found with `base_source=snapshot`.
-- **Base loss on re-open plus touch (6.3): does not occur in v1.76.0.** After
-  a remote change, a re-list (`InjectChange`), a re-open of the dirty file and
-  a touch, the item keeps its fingerprint and the conflict is found
-  (`base_source=item`). `_applyPendingModTime` (vfs/file.go) no longer
-  recomputes the item's fingerprint after the remote `SetModTime`, so the
-  "file.go:462 / 500-501" reading in 6.3 does not match this version.
+- **Base loss on re-open plus touch (6.3): occurs** (#287). `File.SetModTime`
+  calls `Cache.SetModTime`, `Item.setModTime`, then `_updateFingerprint()`,
+  which reads `item.o`; a re-open with I/O after a re-list sets `item.o` to the
+  re-listed object (`_checkObject`), so the base becomes the remote's and the
+  conflict is missed. `TestGuardRealVFS_TouchAfterRelist` reproduces it (with a
+  one-byte read; without I/O the open is lazy and never reaches the item) and
+  is skipped as a known failure until #287 fixes it.
 - **Touch of a dirty file:** the remote mtime is unchanged by the touch; the
   touch time travels with the upload and decides `newer_wins`.
 - **Restart:** a dirty item survives `VFS.Shutdown` and a new `vfs.New`; with
