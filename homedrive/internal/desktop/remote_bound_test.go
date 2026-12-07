@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +27,9 @@ type hangDrive struct {
 	release chan struct{}
 	// pages, if set, replaces ListP: it receives the callback.
 	pages func(ctx context.Context, cb rclonefs.ListRCallback) error
+	// set by ChangeNotify
+	notifyFn   func(string, rclonefs.EntryType)
+	notifyPoll <-chan time.Duration
 }
 
 func newHangDrive() *hangDrive {
@@ -111,6 +116,7 @@ func (h *hangDrive) Purge(ctx context.Context, d string) error {
 }
 
 func (h *hangDrive) ListP(ctx context.Context, d string, cb rclonefs.ListRCallback) error {
+	_ = h.enter("ListP", d)
 	h.block("ListP")
 	if h.pages != nil {
 		return h.pages(ctx, cb)
@@ -141,7 +147,10 @@ func (h *hangDrive) Shutdown(context.Context) error { return nil }
 
 func (h *hangDrive) DirCacheFlush() {}
 
-func (h *hangDrive) ChangeNotify(context.Context, func(string, rclonefs.EntryType), <-chan time.Duration) {
+func (h *hangDrive) ChangeNotify(_ context.Context, fn func(string, rclonefs.EntryType), poll <-chan time.Duration) {
+	h.mu.Lock()
+	h.notifyFn, h.notifyPoll = fn, poll
+	h.mu.Unlock()
 }
 
 // boundedRig is a GuardFs over a boundedFs over a hangDrive, on a fake clock.
@@ -303,17 +312,21 @@ func TestBoundedFs_ListProgress(t *testing.T) {
 			}
 			return nil
 		}
-		var got int
+		arrived := make(chan struct{}, 3)
 		ch := r.run(func() error {
-			return r.b.ListP(ctx, "", func(rclonefs.DirEntries) error { got++; return nil })
+			return r.b.ListP(ctx, "", func(rclonefs.DirEntries) error { arrived <- struct{}{}; return nil })
 		})
 		r.armed(1)
 		for range 3 { // 12 s in all, never 5 s without a batch
 			step <- struct{}{}
+			<-arrived // the deadline was restarted before the callback ran
 			r.clk.Advance(4 * time.Second)
 		}
-		if err := recvErr(t, ch); err != nil || got != 3 {
-			t.Fatalf("ListP = %v with %d batches, want nil and 3", err, got)
+		if got := len(arrived); got != 0 {
+			t.Fatalf("%d unread arrivals", got)
+		}
+		if err := recvErr(t, ch); err != nil {
+			t.Fatalf("ListP = %v, want nil", err)
 		}
 	})
 	t.Run("a stall times out and a late batch is not forwarded", func(t *testing.T) {
@@ -348,8 +361,9 @@ func TestBoundedFs_ListProgress(t *testing.T) {
 		if err != nil || len(e) != 1 {
 			t.Fatalf("List = %v, %v", e, err)
 		}
-		if got := strings.Join(r.h.callLog(), ","); !strings.Contains(got, "List ") {
-			t.Errorf("calls = %s", got)
+		// The fake's ListP reads through its own List, which logs second.
+		if got := strings.Join(r.h.callLog(), ","); got != "ListP ,List " {
+			t.Errorf("calls = %q, want exactly the ListP entry then the fake's List", got)
 		}
 	})
 }
@@ -400,21 +414,149 @@ func TestBoundedFs_Identity(t *testing.T) {
 }
 
 func TestBoundedFs_Unbounded(t *testing.T) {
+	t.Run("no option", func(t *testing.T) {
+		f := newFakeDriveFs()
+		if g := NewGuardFs(context.Background(), f); g.remote != rclonefs.Fs(f) {
+			t.Errorf("g.remote is %T, want the remote itself", g.remote)
+		}
+	})
+	t.Run("call_timeout 0 has no deadline but the breaker", func(t *testing.T) {
+		clk := newRemoteFakeClock()
+		h := newHangDrive()
+		g := NewGuardFs(context.Background(), h, withBounds(remoteOptions{Clock: clk, Log: discardLog}))
+		b, ok := g.remote.(*boundedFs)
+		if !ok {
+			t.Fatalf("g.remote is %T, want *boundedFs", g.remote)
+		}
+		h.hang("Mkdir")
+		ch := make(chan error, 1)
+		go func() { ch <- g.Mkdir(context.Background(), "d") }()
+		clk.Advance(time.Hour)
+		select {
+		case err := <-ch:
+			t.Fatalf("a call without deadline returned after an hour: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		h.unhang()
+		if err := recvErr(t, ch); err != nil {
+			t.Fatal(err)
+		}
+		h.fail("Mkdir", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED})
+		_ = g.Mkdir(context.Background(), "e")
+		if !b.c.health.isOpen() {
+			t.Error("the breaker did not run with call_timeout 0")
+		}
+	})
+}
+
+func TestBoundedFs_PassThrough(t *testing.T) {
+	r := newBoundedRig(t)
+	ctx, poll := context.Background(), make(chan time.Duration)
+	seen := make(chan string, 1)
+	r.g.ChangeNotify(ctx, func(p string, _ rclonefs.EntryType) { seen <- p }, poll)
+	waitFor(t, "ChangeNotify to reach the remote", func() bool {
+		r.h.mu.Lock()
+		defer r.h.mu.Unlock()
+		return r.h.notifyFn != nil
+	})
+	r.h.notifyFn("x", rclonefs.EntryObject)
+	if got := recvStr(t, seen); got != "x" {
+		t.Errorf("a change did not reach the VFS callback: %q", got)
+	}
+	r.h.mu.Lock()
+	r.h.hangAll = true // local calls must not wait on the remote
+	r.h.mu.Unlock()
+	if err := r.b.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown = %v", err)
+	}
+	r.b.DirCacheFlush()
+	plain := newBoundedFs(ctx, newFakeDriveFs(), remoteOptions{CallTimeout: time.Second, Log: discardLog})
+	plain.ChangeNotify(ctx, nil, poll) // a remote without it: no-op
+	if err := plain.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown on a remote without it = %v", err)
+	}
+}
+
+func recvStr(t *testing.T, ch <-chan string) string {
+	t.Helper()
+	select {
+	case s := <-ch:
+		return s
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing received")
+		return ""
+	}
+}
+
+func TestPageGate_Refuses(t *testing.T) {
+	var calls int
+	cb := func(rclonefs.DirEntries) error { calls++; return nil }
+	live := context.Background()
+	dead, cancel := context.WithCancel(context.Background())
+	cancel()
 	tests := []struct {
-		name string
-		opts []guardOption
+		name    string
+		ctx     context.Context
+		closed  bool
+		wantErr bool
 	}{
-		{"no option", nil},
-		{"call_timeout 0", []guardOption{withBounds(remoteOptions{CallTimeout: 0})}},
+		{"open", live, false, false},
+		{"closed", live, true, true},
+		{"ctx done", dead, false, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeDriveFs()
-			g := NewGuardFs(context.Background(), f, tc.opts...)
-			if g.remote != rclonefs.Fs(f) {
-				t.Errorf("g.remote is %T, want the remote itself", g.remote)
+			calls = 0
+			var g pageGate
+			if tc.closed {
+				g.close()
+			}
+			err := g.forward(tc.ctx, cb, nil)
+			if (err != nil) != tc.wantErr || (calls == 1) == tc.wantErr {
+				t.Errorf("err=%v calls=%d, wantErr=%v", err, calls, tc.wantErr)
+			}
+			if tc.wantErr && !errors.Is(err, ErrRemoteTimeout) {
+				t.Errorf("err = %v, want ErrRemoteTimeout", err)
 			}
 		})
+	}
+}
+
+// A page that lands after the decision to abandon but before the inner ctx is
+// cancelled (the gap) must not reach the caller: the abandon hook closes the
+// gate first. The inner page is attempted from inside the hook's window, with
+// the ctx still live.
+func TestBoundedFs_ListPageInAbandonGap(t *testing.T) {
+	r := newBoundedRig(t)
+	var delivered int
+	var g pageGate
+	inner := make(chan struct{})
+	attempt := make(chan error, 1)
+	ch := make(chan error, 1)
+	go func() {
+		_, err := callHooked(r.b.c, context.Background(), opList, "gap", rigCallTimeout,
+			func(ctx context.Context) (struct{}, error) {
+				<-inner // a page is attempted just after the abandon decision
+				attempt <- g.forward(ctx, func(rclonefs.DirEntries) error { delivered++; return nil }, nil)
+				<-ctx.Done()
+				return struct{}{}, ctx.Err()
+			}, hooks[struct{}]{onAbandon: func() {
+				g.close()
+				close(inner)
+				// the page is attempted while the ctx is not yet cancelled
+				if err := <-attempt; err == nil {
+					t.Error("a page was accepted in the abandon gap")
+				}
+			}})
+		ch <- err
+	}()
+	r.armed(1)
+	r.clk.Advance(rigCallTimeout)
+	if err := recvErr(t, ch); !errors.Is(err, ErrRemoteTimeout) {
+		t.Fatalf("call = %v, want ErrRemoteTimeout", err)
+	}
+	if delivered != 0 {
+		t.Errorf("%d pages reached the caller after the abandon decision", delivered)
 	}
 }
 

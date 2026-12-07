@@ -10,6 +10,8 @@ import (
 	"os"
 	"syscall"
 	"testing"
+
+	rclonefs "github.com/rclone/rclone/fs"
 )
 
 // timeoutNetErr is a net.Error with Timeout() true (dial, TLS handshake and
@@ -84,5 +86,43 @@ func TestClassify_SentinelsStayEIOShaped(t *testing.T) {
 	}
 	if !errors.Is(timeoutErr(opMeta, "p", 5), ErrRemoteTimeout) || !errors.Is(unreachableErr(opMeta, "p"), ErrDriveUnreachable) {
 		t.Fatal("sentinels not matchable with errors.Is")
+	}
+}
+
+func TestSentinel_NotCanceledNotFsError(t *testing.T) {
+	r := newBoundedRig(t)
+	r.h.hangAll = true
+	ch := r.run(func() error { _, err := r.g.NewObject(context.Background(), "a"); return err })
+	r.armed(1)
+	r.clk.Advance(rigCallTimeout)
+	timeout := recvErr(t, ch)
+	unreachable := recvErr(t, r.run(func() error { return r.g.Mkdir(context.Background(), "d") }))
+	mapped := []error{
+		context.Canceled, rclonefs.ErrorObjectNotFound, rclonefs.ErrorDirNotFound, rclonefs.ErrorDirExists,
+		rclonefs.ErrorPermissionDenied, rclonefs.ErrorNotImplemented, rclonefs.ErrorCantMove,
+	}
+	tests := []struct {
+		name     string
+		err      error
+		sentinel error
+	}{
+		{"timeout", timeout, ErrRemoteTimeout},
+		{"unreachable", unreachable, ErrDriveUnreachable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if !errors.Is(tc.err, tc.sentinel) {
+				t.Fatalf("err = %v, want %v", tc.err, tc.sentinel)
+			}
+			for _, m := range mapped {
+				if errors.Is(tc.err, m) {
+					t.Errorf("%v wraps %v: mount2 would not map it to EIO", tc.err, m)
+				}
+			}
+			// What mount2's translateError looks at first: the innermost error.
+			if c := mount2Cause(tc.err); c != tc.sentinel { //nolint:errorlint // identity wanted
+				t.Errorf("mount2 sees %v, want the bare sentinel %v", c, tc.sentinel)
+			}
+		})
 	}
 }

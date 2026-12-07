@@ -132,6 +132,12 @@ func progress(ctx context.Context) {
 // closed the breaker.
 func callValue[T any](c *remoteCaller, ctx context.Context, op opKind, path string, d time.Duration,
 	fn func(ctx context.Context) (T, error), discard func(T)) (T, error) {
+	return callHooked(c, ctx, op, path, d, fn, hooks[T]{discard: discard})
+}
+
+// callHooked is callValue with the full set of hooks.
+func callHooked[T any](c *remoteCaller, ctx context.Context, op opKind, path string, d time.Duration,
+	fn func(ctx context.Context) (T, error), h hooks[T]) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -146,7 +152,7 @@ func callValue[T any](c *remoteCaller, ctx context.Context, op opKind, path stri
 		}
 		adm = admission{}
 	}
-	return runCall(c, ctx, op, path, d, adm, fn, hooks[T]{discard: discard})
+	return runCall(c, ctx, op, path, d, adm, fn, h)
 }
 
 // callOpen is callValue for a download Open: the inner ctx outlives the call,
@@ -188,6 +194,9 @@ type hooks[T any] struct {
 	// keep takes over the inner cancel func on success (instead of calling
 	// it), returning the value to hand to the caller.
 	keep func(T, context.CancelFunc) T
+	// onAbandon runs when the call is given up (deadline or caller), before
+	// the inner ctx is cancelled and before the call is marked abandoned.
+	onAbandon func()
 }
 
 // probeForUpload runs the upload's own NewObject as the probe it holds.
@@ -310,6 +319,9 @@ func finish[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFu
 // abandon gives up on a running call, unless it finished in the meantime.
 func abandon[T any](c *remoteCaller, ctx context.Context, cancel context.CancelFunc, h hooks[T], st *callState,
 	done chan outcome[T], cause error) (T, error) {
+	if h.onAbandon != nil {
+		h.onAbandon()
+	}
 	c.mu.Lock()
 	if st.phase == phaseDone {
 		c.mu.Unlock()

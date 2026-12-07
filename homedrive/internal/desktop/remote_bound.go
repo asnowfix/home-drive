@@ -34,12 +34,16 @@ type boundedFs struct {
 
 func newBoundedFs(ctx context.Context, inner rclonefs.Fs, o remoteOptions) *boundedFs {
 	b := &boundedFs{inner: inner, d: o.CallTimeout}
+	ttl := 2 * o.CallTimeout
+	if ttl <= 0 { // no deadline: the set still matters after an unreachable lookup
+		ttl = 2 * DefaultCallTimeout
+	}
 	o.Lookup = func(ctx context.Context, path string) error {
 		_, err := inner.NewObject(ctx, path)
 		return err
 	}
 	b.c = newRemoteCaller(o)
-	b.unknown = newUnknownDests(b.c.clock, 2*o.CallTimeout)
+	b.unknown = newUnknownDests(b.c.clock, ttl)
 	b.features = guardFeatures(ctx, b, inner)
 	return b
 }
@@ -105,7 +109,11 @@ func (b *boundedFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, 
 }
 
 // pageGate hands the batches of an abandoned listing to nobody: once closed,
-// forward refuses, and it waits for a forward in progress.
+// forward refuses, and close waits for a forward in progress. The gate is
+// closed by the abandon hook, before the inner ctx is cancelled, so a page
+// cannot reach the caller once the call has failed. Time spent in the
+// caller's callback counts against the listing deadline (the VFS callback only
+// queues the entries).
 type pageGate struct {
 	mu     sync.Mutex
 	closed bool
@@ -114,7 +122,7 @@ type pageGate struct {
 func (g *pageGate) forward(ctx context.Context, cb rclonefs.ListRCallback, e rclonefs.DirEntries) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.closed {
+	if g.closed || ctx.Err() != nil {
 		return ErrRemoteTimeout
 	}
 	progress(ctx)
@@ -134,9 +142,10 @@ func (b *boundedFs) stream(ctx context.Context, dir string, cb rclonefs.ListRCal
 	run func(ctx context.Context, cb rclonefs.ListRCallback) error) error {
 	var g pageGate
 	defer g.close()
-	return b.c.call(ctx, opList, dir, b.d, func(ctx context.Context) error {
-		return run(ctx, func(e rclonefs.DirEntries) error { return g.forward(ctx, cb, e) })
-	})
+	_, err := callHooked(b.c, ctx, opList, dir, b.d, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, run(ctx, func(e rclonefs.DirEntries) error { return g.forward(ctx, cb, e) })
+	}, hooks[struct{}]{onAbandon: g.close})
+	return err
 }
 
 // ListP implements fs.ListPer.

@@ -31,15 +31,16 @@ type GuardFs struct {
 // remote's own, so rclone's cache directories (vfs/<Name>/<Root>) and every
 // fs.Fingerprint string are identical to those of the unwrapped Fs.
 //
-// With withBounds and a positive call timeout, every call to remote goes
-// through a boundedFs (design desktop-guardfs.md section 5.2); without, remote
-// is used as is.
+// With withBounds, every call to remote goes through a boundedFs (design
+// desktop-guardfs.md section 5.2). A call timeout of 0 means no deadline, but
+// the breaker still runs (section 8), so reachability keeps being reported;
+// without withBounds, remote is used as is.
 func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *GuardFs {
 	var o guardOptions
 	for _, apply := range opts {
 		apply(&o)
 	}
-	if o.bounds != nil && o.bounds.CallTimeout > 0 {
+	if o.bounds != nil {
 		remote = newBoundedFs(ctx, remote, *o.bounds)
 	}
 	g := &GuardFs{remote: remote}
