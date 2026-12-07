@@ -99,7 +99,23 @@ func prepareRclone(spec Spec) error {
 	if err := config.SetCacheDir(spec.CacheDir); err != nil {
 		return fmt.Errorf("desktop: set cache dir %q: %w", spec.CacheDir, err)
 	}
+	applyNetworkOptions(spec)
 	return nil
+}
+
+// applyNetworkOptions sets rclone's process-global network bounds for desktop
+// mode (design desktop-guardfs.md section 5.6). Only prepareRclone calls it,
+// and only `homedrive mount` runs prepareRclone: NAS mode keeps rclone's
+// defaults.
+func applyNetworkOptions(spec Spec) {
+	ci := rclonefs.GetConfig(context.Background())
+	idle := spec.IdleTimeout
+	if idle <= 0 {
+		idle = DefaultIdleTimeout
+	}
+	ci.ConnectTimeout = rclonefs.Duration(ConnectTimeout)
+	ci.Timeout = rclonefs.Duration(idle)
+	ci.LowLevelRetries = LowLevelRetries
 }
 
 func vfsOptions(spec Spec) *vfscommon.Options {

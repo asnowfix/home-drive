@@ -439,6 +439,19 @@ connectivity probe and no queueing of metadata operations:
   mode bounds remote calls with short timeouts and low retry counts (applied in
   `GuardFs` or via rclone's `--contimeout`/`--timeout`/`--low-level-retries`
   equivalents) so the error comes back in seconds, not minutes.
+  The bounds are `desktop.yaml` keys (the `remote` key is either the remote
+  string or a mapping):
+
+  ```yaml
+  remote:
+    name: "gdrive:"       # default; the plain form `remote: gdrive:` still works
+    call_timeout: 5s      # one metadata call; 0 disables, else 1s to 120s
+    idle_timeout: 30s     # stalled connection (rclone Timeout); >= call_timeout
+  ```
+
+  Desktop mode also sets rclone `ConnectTimeout` 5 s and `LowLevelRetries` 3
+  (`prepareRclone`; NAS mode keeps rclone's defaults). `call_timeout` is
+  enforced by `GuardFs` (epic #252); this change only carries the key.
 - Writes to already-open or cached files may still be queued as dirty uploads by
   the VFS; they are uploaded when Drive is reachable again and go through the
   conflict check of section 8.5, which closes the trial's "offline edit
