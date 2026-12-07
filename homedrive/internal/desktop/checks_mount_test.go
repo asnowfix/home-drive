@@ -2,11 +2,50 @@ package desktop
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 )
+
+func TestCheckMountPointRecovering_Cases(t *testing.T) {
+	stale := fmt.Errorf("%w: stale: %w", ErrMountPointMounted, syscall.ENOTCONN)
+	yes := func(string) (bool, error) { return true, nil }
+	tests := []struct {
+		name       string
+		checks     []error // successive results of the check
+		recover    func(string) (bool, error)
+		wantErr    error
+		wantCalls  int
+		wantChecks int
+	}{
+		{name: "NoError", checks: []error{nil}, wantChecks: 1},
+		{name: "OtherErrorNoRecovery", checks: []error{ErrMountPointMounted}, wantErr: ErrMountPointMounted, wantChecks: 1},
+		{name: "StaleRecovered", checks: []error{stale, nil}, recover: yes, wantCalls: 1, wantChecks: 2},
+		{name: "StaleRecoveredButStillBad", checks: []error{stale, ErrMountPointNotEmpty}, recover: yes, wantErr: ErrMountPointNotEmpty, wantCalls: 1, wantChecks: 2},
+		{name: "StaleNotRecoverable", checks: []error{stale}, recover: func(string) (bool, error) { return false, nil }, wantErr: ErrMountPointMounted, wantCalls: 1, wantChecks: 1},
+		{name: "StaleRecoveryFails", checks: []error{stale}, recover: func(string) (bool, error) { return false, errors.New("fusermount failed") }, wantErr: ErrMountPointMounted, wantCalls: 1, wantChecks: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var n, calls int
+			check := func(string, isMountFunc) error { e := tc.checks[n]; n++; return e }
+			deps := &Deps{Log: quietLog}
+			if tc.recover != nil {
+				deps.RecoverStale = func(p string) (bool, error) { calls++; return tc.recover(p) }
+			}
+			err := checkMountPointRecovering("/m", deps, check)
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if calls != tc.wantCalls || n != tc.wantChecks {
+				t.Errorf("recover calls = %d (want %d), checks = %d (want %d)", calls, tc.wantCalls, n, tc.wantChecks)
+			}
+		})
+	}
+}
 
 func always(v bool) isMountFunc { return func(string) (bool, error) { return v, nil } }
 
