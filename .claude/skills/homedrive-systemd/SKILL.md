@@ -110,7 +110,7 @@ manager `SystemCallFilter=`, `SystemCallArchitectures=`, `RestrictNamespaces=`,
 `MemoryDenyWriteExecute=`, `LockPersonality=`, `RestrictRealtime=` and
 `RestrictAddressFamilies=` imply it. If `Protect*`/`Private*` ever took
 effect, the mount would sit in a private namespace invisible to Nautilus. Do
-not add any of them. CI greps for them. Also no `ExecStop=` (SIGTERM does the
+not add any of them. CI greps for the main ones. Also no `ExecStop=` (SIGTERM does the
 flush and unmount) and no `RuntimeDirectory=` (systemd's default mode 0755 fails
 the agent's 0700 check, and removing the dir at stop deletes `desktop.json`).
 `TimeoutStopSec` must stay above `shutdown.flush_timeout` + 11 s.

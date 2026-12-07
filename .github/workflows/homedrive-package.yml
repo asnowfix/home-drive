@@ -62,7 +62,10 @@ jobs:
           done
           # The homedrive package must not depend on or recommend python3-nautilus.
           for f in dist/homedrive_*.deb; do
-            ! dpkg-deb -f "${f}" Depends Recommends | grep -q python3-nautilus
+            if dpkg-deb -f "${f}" Depends Recommends | grep -q python3-nautilus; then
+              echo "${f}: must not depend on or recommend python3-nautilus"
+              exit 1
+            fi
           done
 
       # Desktop session unit (design desktop-session.md section 11).
@@ -74,14 +77,20 @@ jobs:
             dpkg-deb -I "${f}"
             dpkg-deb -c "${f}"
             # The user unit ships at the packaged path.
-            dpkg-deb -c "${f}" | grep -q ' ./usr/lib/systemd/user/homedrive-desktop.service$'
+            dpkg-deb -c "${f}" | grep ' ./usr/lib/systemd/user/homedrive-desktop.service$' >/dev/null
             # fuse3 is recommended, never required (a NAS installs with dpkg -i).
-            dpkg-deb -f "${f}" Recommends | grep -q 'fuse3'
-            ! dpkg-deb -f "${f}" Depends | grep -q 'fuse'
+            dpkg-deb -f "${f}" Recommends | grep fuse3 >/dev/null
+            if dpkg-deb -f "${f}" Depends | grep fuse >/dev/null; then
+              echo "${f}: Depends must not contain fuse"
+              exit 1
+            fi
           done
           unit=homedrive/linux/homedrive-desktop.service
           grep -q '^WantedBy=graphical-session.target$' "${unit}"
           # No default.target, and no hardening (it breaks setuid fusermount3).
-          ! grep -qE '^(WantedBy=default.target|NoNewPrivileges|Protect|Private|SystemCallFilter|RestrictNamespaces|MemoryDenyWriteExecute)' "${unit}"
+          if grep -E '^(WantedBy=default.target|NoNewPrivileges|Protect|Private|SystemCallFilter|RestrictNamespaces|MemoryDenyWriteExecute)' "${unit}"; then
+            echo "${unit}: forbidden directive"
+            exit 1
+          fi
           # The D0 unit must skip when homedrive owns the cache.
           grep -q '^ExecCondition=.*homedrive-cache.json' homedrive/linux/homedrive-desktop-rclone.service

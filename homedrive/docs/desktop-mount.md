@@ -57,15 +57,16 @@ missing file means all defaults. A minimal file:
 
 ```yaml
 remote: "gdrive:"          # the Drive root; "gdrive:sub/folder" mounts a subfolder
-mount_point: ~/HomeDrive   # written with an absolute path in practice
+mount_point: ~/HomeDrive
 cache:
   max_size: 20GiB
 shutdown:
   flush_timeout: 30s       # see "Stop budget" before raising it
 ```
 
-Other keys: `token_file`, `state_dir`, `runtime_dir`, `cache.dir`,
-`poll_interval`. The agent finds the paths below from the environment of the
+Other keys, for example: `token_file`, `nas_config`, `state_dir`, `runtime_dir`,
+`poll_interval`, `cache.dir`, `cache.max_size_percent`, `cache.max_age`,
+`cache.min_free_space`, `cache.poll_interval`. The agent finds the paths below from the environment of the
 systemd user manager, not from your shell:
 
 | What | Default |
@@ -99,9 +100,10 @@ started at boot, and not by linger. `Type=notify` means `start` returns once the
 mount and the control socket are up.
 
 If the agent exits (bad token, non-empty mount point, no network at start), the
-unit restarts it after 10 s, then 20 s, 40 s and so on up to 120 s, with no
-restart limit. After a crash, a dead FUSE mount can stay on the mount point;
-recovering it at start-up is issue #274.
+unit restarts it, with a delay that rises in four steps from 10 s to 120 s
+(about 10, 19, 35, 65, then 120 s), with no restart limit. After a crash, a dead FUSE mount can stay on the mount point;
+recovering it at start-up is issue #274. Until then, clear it by hand with
+`fusermount3 -u -z ~/HomeDrive`.
 
 ## Stop budget
 
@@ -158,8 +160,8 @@ systemctl --user daemon-reload
 systemctl --user enable --now homedrive-desktop.service
 ```
 
-Do not change `ExecStart=` in the copied unit itself: the next `git pull`
-would then overwrite or conflict with your edit.
+Do not change `ExecStart=` in the copied unit itself: the next time you copy
+the unit from the checkout after an update, the edit is lost.
 
 ## Switching from the D0 `rclone mount` unit
 
@@ -178,7 +180,7 @@ To switch:
    `grep -rlE '"Dirty": true' "${XDG_CACHE_HOME:-$HOME/.cache}/home-drive/vfsMeta"`
 2. `systemctl --user disable --now homedrive-desktop-rclone.service`
 3. Move the D0 cache aside, since it has no marker:
-   `mv ~/.cache/home-drive ~/.cache/home-drive.d0`
+   `mv "${XDG_CACHE_HOME:-$HOME/.cache}/home-drive" "${XDG_CACHE_HOME:-$HOME/.cache}/home-drive.d0"`
    (or set `cache.dir` in `desktop.yaml` to another directory). Files are
    downloaded again on first use.
 4. Keep `~/.config/homedrive/rclone.conf`: it is the default token file.
