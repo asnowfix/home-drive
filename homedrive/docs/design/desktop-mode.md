@@ -447,29 +447,51 @@ connectivity probe and no queueing of metadata operations:
 ### 8.5 Conflicts: newer_wins and `.old.<N>`
 
 Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
-#179). The decisions of this study stand:
+#179, epic #243). What was built:
 
 - Same policy and naming as NAS mode (PLAN.md §11), reusing `internal/oldsuffix`.
-- Before the VFS uploads a dirty file (`GuardFs` `Put`/`Object.Update`),
-  `GuardFs` stats the remote. A conflict exists only when both sides changed
-  since the version the cached copy was taken from:
+- `GuardFs` (`internal/desktop/guardfs.go`) wraps the Drive `fs.Fs` handed to
+  `vfs.New`, because rclone has no pre-upload hook: a dirty item is uploaded by
+  `Item._store` through `operations.Copy` on that `fs.Fs`. `GuardFs.Put` and
+  `guardObject.Update` run the conflict check, then upload.
+- The version the local edit started from (the "base") comes from rclone's own
+  per-item cache metadata (`vfsMeta`, read through `cacheprobe`), plus two
+  bounded in-memory tables: a snapshot kept when a dirty file is renamed, and
+  the last version transferred. There is no fingerprint journal in the store.
+  With no base, the remote counts as changed only if it is more than one second
+  newer than the local write.
+- A conflict exists only when both sides changed. Content equal on both sides
+  is not one, nor is a remote touch that leaves the MD5 alone:
   - local newer: server-side copy of the remote to `<path>.old.<N>` on Drive,
-    then update `<path>` in place by its Drive ID (loser kept on the remote
-    side; `<path>` keeps its Drive ID, shares and revisions);
-  - remote newer: upload the local content as `<path>.old.<N>` on Drive instead,
-    and let the VFS re-fetch the remote version. Both versions are then on Drive
-    and visible in the mount (desktop mode has no separate "local side": the cache
-    is not a sync root).
-- No conflict chains (section 12): never a conflict on a file that is itself a
-  `.old.<N>` copy, `<N>` free on both Drive and the cache.
-- Emits `conflict.detected` / `conflict.resolved` like NAS mode.
+    then update `<path>` in place by its Drive ID (`<path>` keeps its ID,
+    shares and revisions);
+  - remote newer: upload the local content as `<path>.old.<N>` on Drive, hand
+    the VFS a rebased object so the write-back finishes, and tell the VFS the
+    directory changed so it fetches the winner (measured: served within about
+    10 ms of the resolution on a local-backend remote; a Drive remote adds its
+    listing and download round trips);
+  - remote deleted or renamed while edited: the edit is kept as a new file at
+    `<path>` (NAS mode's delete-vs-modify).
+- No conflict chains: a file that is itself a `.old.<N>` copy (any prefix
+  reached by trimming suffixes exists in the cache or on Drive) is never
+  checked; `<N>` is free on Drive, in the cache and among resolutions in flight.
+- A touch of a dirty file does not stamp the remote (it would give the winner
+  the touch time); the new mtime travels with the upload.
+- Google Docs pass through unchanged (Drive refuses to update them).
+- `conflict.detected` / `conflict.resolved` events use the `syncer.Publisher`
+  method set; desktop mode wires no publisher until D5 (#180), so for now they
+  are logged (slog) and written to `<state_dir>/audit.jsonl`.
 
-This replaces rclone's silent "keep local, overwrite remote".
+This replaces rclone's silent "keep local, overwrite remote". Measured limits
+(desktop-conflicts.md section 14): an atomic save within `--vfs-handle-caching`
+(5 s) of reading the old file gets the old file's mtime (#288); a dirty file
+re-opened with I/O after a re-list and then touched loses its base and the
+conflict is missed (#287); and a restart loses the snapshot and transfer tables
+(the item metadata still gives the base).
 
-Proposed in desktop-conflicts.md and pending the maintainer's agreement: the
-version the local edit started from is read from rclone's own per-item cache
-metadata instead of a fingerprint journal in `internal/store` (its section 6.3),
-and the `GuardFs` skeleton is built in D4 rather than D2 (its section 5).
+Pending the maintainer's agreement (desktop-conflicts.md section 14, questions
+1 and 3): reading the base from rclone's item metadata instead of a fingerprint
+journal in `internal/store`, and the "no base" mtime rule.
 
 ### 8.6 Observability
 
@@ -492,8 +514,8 @@ and the `GuardFs` skeleton is built in D4 rather than D2 (its section 5).
 | Package | Desktop mode |
 |---|---|
 | `internal/rcloneclient` | **Reused** for building the Drive `fs.Fs` from `rclone.conf`, OAuth health and `Quota`. Its `RemoteFS` interface is not what the VFS needs (the VFS takes an `fs.Fs`), so `GuardFs` wraps the raw `fs.Fs`, and `rcloneclient` exposes a constructor for it. |
-| `internal/store` | **Reused**: journal of remote fingerprints for conflict detection, pins, `.old.<N>` index, auditor. |
-| `internal/oldsuffix` | **Reused** as is. |
+| `internal/store` | **Partly reused**: the auditor (conflict lines in `audit.jsonl`). No fingerprint journal and no `.old.<N>` index: the base comes from rclone's item metadata and `<N>` from the Drive listing (section 8.5). |
+| `internal/oldsuffix` | **Reused** as is (`.old.<N>` format, `NextOldN`, the copy rule). |
 | `internal/mqtt` | **Reused** (publisher, HA discovery, LWT), new entity set. |
 | `internal/http` | **Reused** (server, metrics), new handlers. |
 | `internal/config` | Partly: a new `desktop` section or file. |
