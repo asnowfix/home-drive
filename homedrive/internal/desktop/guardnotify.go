@@ -65,16 +65,18 @@ func (g *GuardFs) emitRemoved(path string, kind feed.Kind) {
 // (GuardFs's own Features method is fs.Info's).
 type guardContributor struct{ g *GuardFs }
 
-// Features lists remote_changes once the feed is wired.
+// Features lists remote_changes once the feed is wired, and drive_reachable
+// when the remote calls are bounded (the breaker then tracks reachability).
 func (c guardContributor) Features() []string {
+	var f []string
 	if c.g.relay.feed.Load() != nil {
-		return []string{"remote_changes"}
+		f = append(f, "remote_changes")
 	}
-	return nil
+	if c.g.health != nil {
+		f = append(f, "drive_reachable")
+	}
+	return f
 }
-
-// ContributeMount implements control.MountContributor; nothing to add.
-func (guardContributor) ContributeMount(*control.MountDoc) {}
 
 // Contributor returns the mount-document contributor of g.
 func (g *GuardFs) Contributor() control.MountContributor { return guardContributor{g} }

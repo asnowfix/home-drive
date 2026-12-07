@@ -25,6 +25,7 @@ type GuardFs struct {
 	remote   rclonefs.Fs
 	features *rclonefs.Features
 	relay    notifyRelay
+	health   *remoteHealth // the breaker's state; nil without withBounds
 }
 
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
@@ -40,10 +41,21 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *G
 	for _, apply := range opts {
 		apply(&o)
 	}
+	g := &GuardFs{}
 	if o.bounds != nil {
-		remote = newBoundedFs(ctx, remote, *o.bounds)
+		bo := *o.bounds
+		next := bo.OnChange
+		bo.OnChange = func(reachable bool, cause string) {
+			g.emitMount() // a mount record: clients refetch /v1/mount (5.3)
+			if next != nil {
+				next(reachable, cause)
+			}
+		}
+		b := newBoundedFs(ctx, remote, bo)
+		g.health = b.c.health
+		remote = b
 	}
-	g := &GuardFs{remote: remote}
+	g.remote = remote
 	g.features = guardFeatures(ctx, g, remote)
 	return g
 }
