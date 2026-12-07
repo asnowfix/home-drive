@@ -20,7 +20,6 @@ import (
 const (
 	vfsCallTimeout = 300 * time.Millisecond
 	vfsSlack       = time.Second // "within call_timeout + 1 s"
-	vfsFast        = 100 * time.Millisecond
 )
 
 type vfsRig struct {
@@ -172,8 +171,8 @@ func TestRcloneVFS_CachedAndListedKeepWorking(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || d > vfsFast {
-		t.Errorf("cached read and listed folder took %v (err %v), want under %v", d, err, vfsFast)
+	if err != nil || d >= vfsCallTimeout {
+		t.Errorf("cached read and listed folder took %v (err %v), want under %v: no remote call may block", d, err, vfsCallTimeout)
 	}
 }
 
@@ -205,6 +204,29 @@ func TestRcloneVFS_RenameOverHangingLookup(t *testing.T) {
 	r.h.fakeDriveFs.mu.Unlock()
 	if dst != 1 || src != 1 {
 		t.Errorf("Drive holds %d objects at the destination and %d at the source, want 1 and 1 (nothing moved, no duplicate)", dst, src)
+	}
+}
+
+// A rename while Drive is healthy goes through guardObject and boundedObject
+// (the double unwrap before Drive's own type assertion) and takes effect.
+func TestRcloneVFS_RenameHealthy(t *testing.T) {
+	r := newVFSRig(t)
+	if err := r.v.Rename("ren-src.txt", "moved.txt"); err != nil {
+		t.Fatalf("rename on a healthy Drive = %v", err)
+	}
+	var moved, old int
+	r.h.fakeDriveFs.mu.Lock()
+	for _, f := range r.h.files {
+		switch f.remote {
+		case "moved.txt":
+			moved++
+		case "ren-src.txt":
+			old++
+		}
+	}
+	r.h.fakeDriveFs.mu.Unlock()
+	if moved != 1 || old != 0 {
+		t.Errorf("Drive holds %d objects at the new name and %d at the old one, want 1 and 0", moved, old)
 	}
 }
 

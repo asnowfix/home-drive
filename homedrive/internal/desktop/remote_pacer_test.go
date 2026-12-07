@@ -37,14 +37,21 @@ func rcloneVersion(t *testing.T) string {
 	return ""
 }
 
-// TestPacer_CancelResetsSleep pins the claim of design 5.2 that an abandoned
+// TestPacer_PinnedVersion fails when rclone is not the version the claim of
+// TestPacer_CancelResetsSleep was verified against, so a bump (dependabot
+// groups minor and patch bumps) cannot pass unreviewed. The behavioural test
+// below still runs on any version and reports on its own.
+func TestPacer_PinnedVersion(t *testing.T) {
+	if v := rcloneVersion(t); v != pinnedRclone {
+		t.Fatalf("rclone is %s, the pacer claim is verified for %s: re-read lib/pacer/pacer.go endCall and drive.go shouldRetry, then update pinnedRclone", v, pinnedRclone)
+	}
+}
+
+// TestPacer_CancelResetsSleep checks the claim of design 5.2 that an abandoned
 // call, once cancelled, brings the Drive pacer back to no sleep: the cancelled
 // call returns (false, context.Canceled) as drive's shouldRetry does, and
 // endCall resets ConsecutiveRetries. The drive half is checked by review.
 func TestPacer_CancelResetsSleep(t *testing.T) {
-	if v := rcloneVersion(t); v != pinnedRclone {
-		t.Fatalf("rclone is %s, this test is pinned to %s: re-read lib/pacer/pacer.go endCall and drive.go shouldRetry, then update pinnedRclone", v, pinnedRclone)
-	}
 	refused := &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
 	retryable := func() (bool, error) { return true, refused }
 	cancelled := func() (bool, error) { return false, context.Canceled }
