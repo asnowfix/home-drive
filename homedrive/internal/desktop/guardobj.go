@@ -88,7 +88,9 @@ func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
 	return o.identity().SetModTime(ctx, t)
 }
 
-// Open implements fs.Object.
+// Open implements fs.Object. It reads through view(): when a later change sets
+// content (D4's remote-newer copy), that object must come from g.remote (the
+// boundedFs), or Open is no longer bounded to time to first byte.
 func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) (io.ReadCloser, error) {
 	return o.view().Open(ctx, options...)
 }

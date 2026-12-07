@@ -696,8 +696,9 @@ and fail switches):
   `Inject` does not reach the feed.
 - `TestRemoveRecords_*`.
 
-**Integration** (real `vfs.New` over the local backend wrapped as D4's #248 does, with the
-hang switch):
+**Integration** (real `vfs.New` over `GuardFs` and `boundedFs` on a fake Drive, `hangDrive`, which
+models Drive's object type assertions; D4's #248 wraps the local backend), with the
+hang switch:
 
 - With the switch on, each of these through the VFS API returns an error within
   `call_timeout` + 1 s of wall time, and the error is not `ENOENT`-class: an uncached
