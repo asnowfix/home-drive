@@ -7,6 +7,8 @@ import (
 
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
 
 // GuardFs sits between the VFS and the Drive fs.Fs (desktop-conflicts.md
@@ -100,7 +102,13 @@ func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo
 func (g *GuardFs) Mkdir(ctx context.Context, dir string) error { return g.remote.Mkdir(ctx, dir) }
 
 // Rmdir implements fs.Fs.
-func (g *GuardFs) Rmdir(ctx context.Context, dir string) error { return g.remote.Rmdir(ctx, dir) }
+func (g *GuardFs) Rmdir(ctx context.Context, dir string) error {
+	err := g.remote.Rmdir(ctx, dir)
+	if err == nil {
+		g.emitRemoved(dir, feed.KindSubtree)
+	}
+	return err
+}
 
 // Move implements fs.Mover. Drive type-asserts its own object type, so the
 // wrapper is removed from src and put back on the result.
@@ -138,10 +146,15 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 
 // Purge implements fs.Purger.
 func (g *GuardFs) Purge(ctx context.Context, dir string) error {
-	if do, ok := g.remote.(rclonefs.Purger); ok {
-		return do.Purge(ctx, dir)
+	do, ok := g.remote.(rclonefs.Purger)
+	if !ok {
+		return rclonefs.ErrorCantPurge
 	}
-	return rclonefs.ErrorCantPurge
+	err := do.Purge(ctx, dir)
+	if err == nil {
+		g.emitRemoved(dir, feed.KindSubtree)
+	}
+	return err
 }
 
 // DirCacheFlush implements fs.DirCacheFlusher.

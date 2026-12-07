@@ -17,6 +17,8 @@ import (
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/vfs"
 	"github.com/rclone/rclone/vfs/vfscommon"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
 
 var t0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -311,4 +313,86 @@ func TestGuardFs_Forwarded(t *testing.T) {
 		}
 		g.DirCacheFlush()
 	})
+}
+
+func TestRemoveRecords_Success(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		do   func(g *GuardFs, f *fakeDriveFs) error
+		want feed.Record
+	}{
+		{"object Remove", func(g *GuardFs, f *fakeDriveFs) error {
+			f.seed("d/a.txt", "one", t0)
+			o, err := g.NewObject(ctx, "d/a.txt")
+			if err != nil {
+				return err
+			}
+			return o.Remove(ctx)
+		}, feed.Record{Path: "d/a.txt", Kind: feed.KindItem}},
+		{"Rmdir", func(g *GuardFs, _ *fakeDriveFs) error { return g.Rmdir(ctx, "d") },
+			feed.Record{Path: "d", Kind: feed.KindSubtree}},
+		{"Purge", func(g *GuardFs, _ *fakeDriveFs) error { return g.Purge(ctx, "d") },
+			feed.Record{Path: "d", Kind: feed.KindSubtree}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, f := newGuard(t)
+			clk := &orderClock{}
+			fd := feed.New(feed.Options{Clock: clk})
+			g.SetFeed(fd)
+			if err := tt.do(g, f); err != nil {
+				t.Fatal(err)
+			}
+			clk.flush()
+			recs, _, _ := fd.Poll(ctx, 0, 0)
+			if len(recs) != 1 || recs[0].Path != tt.want.Path || recs[0].Kind != tt.want.Kind {
+				t.Errorf("records = %+v, want %+v", recs, tt.want)
+			}
+		})
+	}
+}
+
+func TestRemoveRecords_Failure(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("boom")
+	tests := []struct {
+		name string
+		op   string
+		do   func(g *GuardFs, f *fakeDriveFs) error
+	}{
+		{"object Remove", "Remove", func(g *GuardFs, f *fakeDriveFs) error {
+			f.seed("a.txt", "one", t0)
+			o, err := g.NewObject(ctx, "a.txt")
+			if err != nil {
+				return err
+			}
+			return o.Remove(ctx)
+		}},
+		{"Rmdir", "Rmdir", func(g *GuardFs, _ *fakeDriveFs) error { return g.Rmdir(ctx, "d") }},
+		{"Purge", "Purge", func(g *GuardFs, _ *fakeDriveFs) error { return g.Purge(ctx, "d") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, f := newGuard(t)
+			clk := &orderClock{}
+			g.SetFeed(feed.New(feed.Options{Clock: clk}))
+			f.fail(tt.op, boom)
+			if err := tt.do(g, f); !errors.Is(err, boom) {
+				t.Fatalf("err = %v, want %v", err, boom)
+			}
+			if clk.flush != nil {
+				t.Error("a failed removal emitted a feed record")
+			}
+		})
+	}
+}
+
+func TestRemoveRecords_NoFeed(t *testing.T) {
+	g, f := newGuard(t)
+	f.seed("a.txt", "one", t0)
+	o, _ := g.NewObject(context.Background(), "a.txt")
+	if err := o.Remove(context.Background()); err != nil {
+		t.Fatalf("Remove without a feed: %v", err)
+	}
 }

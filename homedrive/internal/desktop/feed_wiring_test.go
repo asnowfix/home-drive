@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	rclonefs "github.com/rclone/rclone/fs"
+
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
@@ -136,5 +138,59 @@ func TestPinChangeHook_Kinds(t *testing.T) {
 				t.Errorf("records = %v (%v), want %s", recs, err, tc.want)
 			}
 		})
+	}
+}
+
+// guardMount is a mount whose VFS "runs over" a GuardFs.
+type guardMount struct {
+	statsMount
+	g *GuardFs
+}
+
+func (m guardMount) Guard() *GuardFs { return m.g }
+
+// TestRun_GuardWiring: a Mount with a GuardFs gets the feed tee and lists
+// remote_changes in the mount document; a remote change reaches the feed.
+func TestRun_GuardWiring(t *testing.T) {
+	cfg, env := runFixture(t)
+	f := newFakeMount()
+	deps, _ := newDeps(env, f, &fakeNotifier{})
+	fd := feed.New(feed.Options{})
+	deps.Feed = fd
+	n := &notifyingFake{fakeDriveFs: newFakeDriveFs()}
+	g := NewGuardFs(context.Background(), n)
+	gm := guardMount{statsMount: statsMount{f, control.CacheStats{}}, g: g}
+	deps.Mounter = mounterFunc(func(Spec) (Mount, error) { return gm, nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- Run(ctx, cfg, deps) }()
+	sock := filepath.Join(cfg.RuntimeDir, control.SocketName)
+	waitFor(t, "discovery file", func() bool {
+		_, err := os.Stat(filepath.Join(cfg.RuntimeDir, control.DiscoveryName))
+		return err == nil
+	})
+	var doc control.MountDoc
+	code, body := unixGet(t, sock, "/v1/mount")
+	if code != 200 || json.Unmarshal(body, &doc) != nil {
+		t.Fatalf("GET /v1/mount = %d %s", code, body)
+	}
+	found := false
+	for _, ft := range doc.Features {
+		found = found || ft == "remote_changes"
+	}
+	if !found {
+		t.Errorf("features = %v, want remote_changes", doc.Features)
+	}
+	g.ChangeNotify(ctx, func(string, rclonefs.EntryType) {}, make(chan time.Duration))
+	n.fn("Docs", rclonefs.EntryDirectory)
+	waitFor(t, "the record", func() bool { return fd.Seq() > 0 })
+	recs, _, _ := fd.Poll(context.Background(), 0, 0)
+	if len(recs) != 1 || recs[0].Path != "Docs" || recs[0].Kind != feed.KindSubtree {
+		t.Errorf("records = %+v", recs)
+	}
+	cancel()
+	if err := <-errc; err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 }
