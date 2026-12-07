@@ -356,29 +356,42 @@ func TestSyncer_SymlinkedDir_NotPushed(t *testing.T) {
 	tests := []struct {
 		name string
 		path string
+		op   Op
 	}{
-		{"LinkItself", "link"},
-		{"BelowLink", "link/victim.txt"},
+		{"LinkItself", "link", OpWrite},
+		{"BelowLink", "link/victim.txt", OpWrite},
+		{"BelowLink_Create", "link/victim.txt", OpCreate},
+		{"BelowLink_Remove", "link/victim.txt", OpRemove},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			root, _ := escapeFixture(t)
 			remote := newMockRemoteFS()
+			remote.Seed("link/victim.txt", deleteT0, "m1")
 			var logBuf bytes.Buffer
 			log := slog.New(slog.NewJSONHandler(&logBuf, nil))
 			cfg := DefaultConfig()
 			cfg.LocalRoot = root
-			s := New(cfg, remote, newMockStore(), newMockAuditLogger(), newMockPublisher(), log,
+			st := newMockStore()
+			putBaseline(t, st, "link/victim.txt", "id-1")
+			s := New(cfg, remote, st, newMockAuditLogger(), newMockPublisher(), log,
 				WithSleepFunc(noSleep), WithSymlinkTracker(NewSymlinkTracker(log)))
-			events := make(chan Event, 1)
-			events <- Event{Path: tt.path, Op: OpWrite, At: time.Now()}
+			events := make(chan Event, 2)
+			events <- Event{Path: tt.path, Op: tt.op, At: time.Now()}
+			events <- Event{Path: tt.path, Op: tt.op, At: time.Now()}
 			runSyncer(t, s, events, make(chan DirRename), func() {})
 
 			if got := remote.getCopyCalls(); len(got) != 0 {
 				t.Errorf("CopyFile calls = %v, want none", got)
 			}
-			if !strings.Contains(logBuf.String(), `"level":"ERROR"`) {
-				t.Errorf("no ERROR logged; log: %s", logBuf.String())
+			if got := remote.getDeleteCalls(); len(got) != 0 {
+				t.Errorf("DeleteFile calls = %v, want none (a remove below a link deleted the Drive copy)", got)
+			}
+			if _, ok := remote.files["link/victim.txt"]; !ok {
+				t.Error("Drive copy of link/victim.txt is gone")
+			}
+			if got := strings.Count(logBuf.String(), `"level":"ERROR"`); got != 1 {
+				t.Errorf("ERROR lines = %d, want 1 (the link is reported once); log: %s", got, logBuf.String())
 			}
 		})
 	}

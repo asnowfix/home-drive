@@ -3,6 +3,7 @@ package syncer
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -49,20 +50,34 @@ func localPathFor(root, rel string) (string, error) {
 var ErrThroughSymlink = fmt.Errorf("%w: through a symlink", ErrUnsafeRemotePath)
 
 // rejectSymlinkedPath Lstats each component of rel under root, stopping at
-// the first one that does not exist (nothing below it can be a link).
+// the first one that does not exist (nothing below it can be a link). Any
+// other Lstat error (permission, I/O) is returned: the path cannot be vetted,
+// so it is refused rather than assumed link-free.
 func rejectSymlinkedPath(root, rel string) error {
+	_, err := firstSymlink(root, rel)
+	return err
+}
+
+// firstSymlink returns the root-relative (OS separator) path of the first
+// symlink component of rel, with ErrThroughSymlink, or "" and nil when there
+// is none and a missing component ended the walk.
+func firstSymlink(root, rel string) (string, error) {
 	cur := root
 	for _, comp := range strings.Split(rel, string(filepath.Separator)) {
 		cur = filepath.Join(cur, comp)
 		fi, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
 		if err != nil {
-			return nil
+			return "", fmt.Errorf("checking %q for symlinks: %w", filepath.ToSlash(rel), err)
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %q", ErrThroughSymlink, filepath.ToSlash(rel))
+			link, _ := filepath.Rel(root, cur)
+			return link, fmt.Errorf("%w: %q", ErrThroughSymlink, filepath.ToSlash(rel))
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // logThroughSymlink logs, at ERROR, a Drive-derived write or delete that
@@ -79,9 +94,25 @@ func logThroughSymlink(log *slog.Logger, op, rel string, err error) {
 // last component excluded) is a symlink under root. It costs one Lstat per
 // ancestor, stopping at the first missing component.
 func symlinkedAncestor(root, rel string) bool {
+	_, ok := symlinkedAncestorPath(root, rel)
+	return ok
+}
+
+// symlinkedAncestorPath is symlinkedAncestor that also returns the
+// root-relative slash path of the offending link. A component that cannot be
+// lstat-ed for another reason than absence counts as not vetted: the path is
+// reported through itself.
+func symlinkedAncestorPath(root, rel string) (string, bool) {
 	dir := filepath.Dir(filepath.FromSlash(rel))
 	if dir == "." {
-		return false
+		return "", false
 	}
-	return rejectSymlinkedPath(filepath.Clean(root), dir) != nil
+	link, err := firstSymlink(filepath.Clean(root), dir)
+	if err == nil {
+		return "", false
+	}
+	if link == "" {
+		link = dir
+	}
+	return filepath.ToSlash(link), true
 }

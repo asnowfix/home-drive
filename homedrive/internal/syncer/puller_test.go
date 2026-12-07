@@ -1,11 +1,13 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -1210,5 +1212,83 @@ func TestPuller_FileDoesNotExistLocally(t *testing.T) {
 	}
 	if len(remote.movedFiles) != 0 {
 		t.Errorf("expected no MoveFile (no conflict), got %d", len(remote.movedFiles))
+	}
+}
+
+// pullOnce runs one Puller poll over changes and returns the log output.
+func pullOnce(t *testing.T, root string, st *mockStore, changes []Change) (*mockRemoteFS, string) {
+	t.Helper()
+	var logBuf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	remote := newMockRemoteFS()
+	remote.startToken = "start-1"
+	remote.changes["start-1"] = Changes{Items: changes, NextPageToken: "token-2"}
+	p := NewPuller(
+		PullerConfig{Remover: osRemover{}, Interval: 30 * time.Second, LocalRoot: root, ConflictPolicy: PolicyNewerWins},
+		remote, st, newMockAuditLogger(), newMockPublisher(), log, fixedClock(subtreeT0),
+	)
+	_ = p.PollOnce(context.Background())
+	return remote, logBuf.String()
+}
+
+// A remote delete (Changes API) of a path under a symlinked directory must
+// not remove the file the link points at, and is refused at ERROR.
+func TestPuller_SymlinkedDir_DeleteNotAppliedThroughLink(t *testing.T) {
+	root, outside := escapeFixture(t)
+	st := newMockStore()
+	putBaseline(t, st, "link/victim.txt", "")
+
+	_, logs := pullOnce(t, root, st, []Change{{Path: "link/victim.txt", Deleted: true}})
+
+	if _, err := os.Lstat(filepath.Join(outside, "victim.txt")); err != nil {
+		t.Errorf("outside/victim.txt removed through the link: %v", err)
+	}
+	if !strings.Contains(logs, `"level":"ERROR"`) || !strings.Contains(logs, "link/victim.txt") {
+		t.Errorf("no ERROR naming the refused path; log: %s", logs)
+	}
+}
+
+// A remote file under a symlinked directory, seen by the puller, is not
+// written through the link and is refused at ERROR.
+func TestPuller_SymlinkedDir_WriteNotAppliedThroughLink(t *testing.T) {
+	root, outside := escapeFixture(t)
+	obj := RemoteObject{Path: "link/evil.txt", Size: 5, MD5: "m1", ModTime: deleteT0, RemoteID: "id-1"}
+
+	remote, logs := pullOnce(t, root, newMockStore(),
+		[]Change{{Path: "link/evil.txt", Object: &obj}})
+
+	assertOutsideUntouched(t, outside)
+	if len(remote.downloadedFiles) != 0 {
+		t.Errorf("downloads = %v, want none", remote.downloadedFiles)
+	}
+	if !strings.Contains(logs, `"level":"ERROR"`) || !strings.Contains(logs, "link/evil.txt") {
+		t.Errorf("no ERROR naming the refused path; log: %s", logs)
+	}
+}
+
+// A folder deleted on Drive sweeps its journaled descendants; one of them
+// sitting under a symlinked subdirectory must not be removed through it.
+func TestPuller_SymlinkedDir_FolderSweepNotThroughLink(t *testing.T) {
+	root, outside := escapeFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../outside", filepath.Join(root, "dir", "sub")); err != nil {
+		t.Fatal(err)
+	}
+	st := newMockStore()
+	putBaseline(t, st, "dir/sub/victim.txt", "")
+	// Unmodified since its journal fingerprint: a plain sweep would remove it.
+	if err := os.Chtimes(filepath.Join(outside, "victim.txt"), subtreeT0, subtreeT0); err != nil {
+		t.Fatal(err)
+	}
+
+	_, logs := pullOnce(t, root, st, []Change{{Path: "dir", Deleted: true}})
+
+	if _, err := os.Lstat(filepath.Join(outside, "victim.txt")); err != nil {
+		t.Errorf("outside/victim.txt removed through the link: %v", err)
+	}
+	if !strings.Contains(logs, `"level":"ERROR"`) || !strings.Contains(logs, "dir/sub/victim.txt") {
+		t.Errorf("no ERROR naming the refused path; log: %s", logs)
 	}
 }

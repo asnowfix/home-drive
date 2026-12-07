@@ -1,9 +1,11 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -721,5 +723,47 @@ func TestBisync_DanglingShortcut_SkippedNoJournal(t *testing.T) {
 	}
 	if !journal.Exists("ok.txt") {
 		t.Error("ok.txt not journaled")
+	}
+}
+
+// The #166 reproduction: link -> ../outside and a remote file link/evil.txt.
+// One bisync execute() used to write outside/evil.txt and push "link".
+func TestBisync_SymlinkedDir_NoWriteThroughLink(t *testing.T) {
+	root, outside := escapeFixture(t)
+	b, _, remote, journal, _, _ := newTestBisync(t, root, false)
+	var logBuf bytes.Buffer
+	b.links = NewSymlinkTracker(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	remote.Seed("link/evil.txt", deleteT0, "m1")
+	remote.Seed("link/deep/er/evil2.txt", deleteT0, "m2")
+
+	b.execute(context.Background())
+
+	assertOutsideUntouched(t, outside)
+	if len(remote.getCopyCalls()) != 1 || remote.getCopyCalls()[0] != filepath.Join(root, "real.txt") {
+		t.Errorf("CopyFile calls = %v, want only root/real.txt (the symlink was pushed)", remote.getCopyCalls())
+	}
+	if journal.Exists("link/evil.txt") {
+		t.Error("a refused write was journaled")
+	}
+	if len(remote.downloadedFiles) != 0 {
+		t.Errorf("downloads = %v, want none", remote.downloadedFiles)
+	}
+	if got := strings.Count(logBuf.String(), `"msg":"symlink skipped: not synced"`); got != 1 {
+		t.Errorf("symlink ERROR lines = %d, want 1; log: %s", got, logBuf.String())
+	}
+}
+
+// Bisync: a journaled path under the link, gone from Drive, is not deleted
+// locally through the link.
+func TestBisync_SymlinkedDir_DeleteNotAppliedThroughLink(t *testing.T) {
+	root, outside := escapeFixture(t)
+	b, _, remote, journal, _, _ := newTestBisync(t, root, false)
+	seedBystander(t, root, remote, journal)
+	seedBaseline(journal, "link/victim.txt") // journaled, absent from Drive
+
+	b.execute(context.Background())
+
+	if _, err := os.Lstat(filepath.Join(outside, "victim.txt")); err != nil {
+		t.Errorf("outside/victim.txt removed through the link: %v", err)
 	}
 }

@@ -2,6 +2,9 @@ package syncer
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +12,58 @@ import (
 )
 
 var pushTestMtime = time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+
+// adoptIdenticalRemote must not read through a symlinked ancestor (issue
+// #166): a baseline-less journal entry under a link, whose target file is
+// byte-identical to the remote object, is neither hashed nor journaled, and
+// the refusal is logged once at ERROR.
+func TestPuller_AdoptIdenticalRemote_ThroughSymlink_Refused(t *testing.T) {
+	root, outside := escapeFixture(t)
+	if err := os.WriteFile(filepath.Join(outside, "victim.txt"), []byte("same"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := md5.Sum([]byte("same"))
+	obj := RemoteObject{
+		Path: "link/victim.txt", Size: 4, MD5: hex.EncodeToString(sum[:]),
+		ModTime: deleteT0, RemoteID: "id-1",
+	}
+	st := newMockStore()
+	if err := st.Put(context.Background(), JournalEntry{Path: "link/victim.txt"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, logs := pullOnce(t, root, st, []Change{{Path: "link/victim.txt", Object: &obj}})
+
+	e, _, _ := st.Get(context.Background(), "link/victim.txt")
+	if e.RemoteMD5 != "" || !e.LocalMtime.IsZero() {
+		t.Errorf("journal adopted a state read through the link: %+v", e)
+	}
+	if got := strings.Count(logs, `"level":"ERROR"`); got != 1 || !strings.Contains(logs, "link/victim.txt") {
+		t.Errorf("want one ERROR naming the path, got %d; log: %s", got, logs)
+	}
+}
+
+// Regular path: a baseline-less entry with identical content is adopted.
+func TestPuller_AdoptIdenticalRemote_RegularFile_Adopted(t *testing.T) {
+	root := t.TempDir()
+	writeTestFileWithMtime(t, filepath.Join(root, "f.txt"), "same", deleteT0)
+	sum := md5.Sum([]byte("same"))
+	obj := RemoteObject{
+		Path: "f.txt", Size: 4, MD5: hex.EncodeToString(sum[:]),
+		ModTime: deleteT0, RemoteID: "id-1",
+	}
+	st := newMockStore()
+	if err := st.Put(context.Background(), JournalEntry{Path: "f.txt"}); err != nil {
+		t.Fatal(err)
+	}
+
+	pullOnce(t, root, st, []Change{{Path: "f.txt", Object: &obj}})
+
+	e, _, _ := st.Get(context.Background(), "f.txt")
+	if e.RemoteMD5 != obj.MD5 {
+		t.Errorf("RemoteMD5 = %q, want adopted %q", e.RemoteMD5, obj.MD5)
+	}
+}
 
 // pushFile pushes rel (content, mtime) through a real Syncer against the
 // mock remote and returns the fixtures.
