@@ -23,6 +23,16 @@ const (
 	DefaultPollInterval      = 30 * time.Second
 	DefaultFlushTimeout      = 30 * time.Second
 	DefaultMinFreeSpace      = 5 * gib
+
+	// Remote call bounds (design desktop-guardfs.md section 5.6, row C1).
+	DefaultCallTimeout = 5 * time.Second
+	DefaultIdleTimeout = 30 * time.Second
+	MinCallTimeout     = time.Second
+	MaxCallTimeout     = 120 * time.Second
+	// ConnectTimeout is rclone's dial and TLS handshake bound in desktop mode.
+	ConnectTimeout = 5 * time.Second
+	// LowLevelRetries is rclone's per-request retry count in desktop mode.
+	LowLevelRetries = 3
 )
 
 const gib int64 = 1 << 30
@@ -51,8 +61,12 @@ func cfgErr(field, format string, args ...any) error {
 // call Load or Config.ApplyDefaults before use.
 type Config struct {
 	// Remote is the rclone remote to mount, "name:" for the Drive root or
-	// "name:sub/folder" for a subfolder.
-	Remote string `yaml:"remote"`
+	// "name:sub/folder" for a subfolder. In YAML, "remote" is either that
+	// string or a mapping {name, call_timeout, idle_timeout}; Load copies the
+	// name here.
+	Remote string `yaml:"-"`
+	// RemoteCfg holds the YAML "remote" key (name and network bounds).
+	RemoteCfg RemoteCfg `yaml:"remote"`
 	// MountPoint is where the filesystem is mounted (default ~/HomeDrive).
 	MountPoint string `yaml:"mount_point"`
 	// TokenFile is the private rclone.conf holding the OAuth token.
@@ -67,6 +81,61 @@ type Config struct {
 	PollInterval Duration    `yaml:"poll_interval"`
 	Cache        CacheCfg    `yaml:"cache"`
 	Shutdown     ShutdownCfg `yaml:"shutdown"`
+}
+
+// RemoteCfg bounds calls to the remote. A nil timeout means "use the default";
+// a CallTimeout of 0 disables bounding of metadata calls.
+type RemoteCfg struct {
+	// Name is the rclone remote (same meaning as Config.Remote).
+	Name string `yaml:"name"`
+	// CallTimeout bounds one metadata call (0 = off, else 1s to 120s).
+	CallTimeout *Duration `yaml:"call_timeout"`
+	// IdleTimeout bounds a stalled connection (rclone Timeout); it must be
+	// at least CallTimeout.
+	IdleTimeout *Duration `yaml:"idle_timeout"`
+}
+
+// UnmarshalYAML accepts the legacy scalar form (remote: gdrive:) or a mapping.
+func (r *RemoteCfg) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		r.Name = n.Value
+		return nil
+	}
+	// Node.Decode does not inherit KnownFields(true) from the top-level
+	// decoder, so reject unknown keys here (a typo would silently keep the
+	// default).
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			switch k := n.Content[i].Value; k {
+			case "name", "call_timeout", "idle_timeout":
+			default:
+				return cfgErr("remote", "unknown key %q", k)
+			}
+		}
+	}
+	type plain RemoteCfg // drops this method: no recursion
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*r = RemoteCfg(p)
+	return nil
+}
+
+// CallTimeoutValue and IdleTimeoutValue return the effective (defaulted) values.
+func (c *Config) CallTimeoutValue() time.Duration {
+	if c.RemoteCfg.CallTimeout == nil {
+		return DefaultCallTimeout
+	}
+	return c.RemoteCfg.CallTimeout.Duration
+}
+
+// IdleTimeoutValue returns the effective idle timeout.
+func (c *Config) IdleTimeoutValue() time.Duration {
+	if c.RemoteCfg.IdleTimeout == nil {
+		return DefaultIdleTimeout
+	}
+	return c.RemoteCfg.IdleTimeout.Duration
 }
 
 // CacheCfg configures the VFS cache (cache mode is always "full").
@@ -158,6 +227,9 @@ func Load(path string, env Env) (*Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("desktop: parse config %q: %w: %w", path, ErrInvalidConfig, err)
 	}
+	if c.RemoteCfg.Name != "" {
+		c.Remote = c.RemoteCfg.Name
+	}
 	c.ApplyDefaults(env)
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -181,11 +253,18 @@ func LoadOrDefault(path string, env Env, explicit bool) (*Config, error) {
 }
 
 // ApplyDefaults fills every unset key with its decided default. For the
-// numeric and duration keys, 0 is "unset": it cannot be told apart from an
-// omitted key, so an explicit 0 also selects the default. (Telling them apart
-// would need pointer fields; not worth it while no key needs 0 to mean "off".)
+// plain numeric and duration keys, 0 is "unset": it cannot be told apart from
+// an omitted key, so an explicit 0 also selects the default. The remote
+// timeouts are the exception: they are pointers, so an explicit 0 is kept
+// (remote.call_timeout: 0 turns call bounding off).
 func (c *Config) ApplyDefaults(env Env) {
 	setStr(&c.Remote, DefaultRemote)
+	if c.RemoteCfg.CallTimeout == nil {
+		c.RemoteCfg.CallTimeout = &Duration{DefaultCallTimeout}
+	}
+	if c.RemoteCfg.IdleTimeout == nil {
+		c.RemoteCfg.IdleTimeout = &Duration{DefaultIdleTimeout}
+	}
 	setStr(&c.MountPoint, env.DefaultMountPoint())
 	setStr(&c.TokenFile, env.DefaultTokenFile())
 	setStr(&c.NASConfig, env.DefaultNASConfigPath())
@@ -252,6 +331,9 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) validateNumbers() error {
+	if err := c.validateTimeouts(); err != nil {
+		return err
+	}
 	if c.Cache.MaxSizePercent < 1 || c.Cache.MaxSizePercent > 100 {
 		return cfgErr("cache.max_size_percent", "must be between 1 and 100, got %d", c.Cache.MaxSizePercent)
 	}
@@ -272,6 +354,22 @@ func (c *Config) validateNumbers() error {
 		if d.v <= 0 {
 			return cfgErr(d.field, "must be positive, got %s", d.v)
 		}
+	}
+	return nil
+}
+
+// validateTimeouts checks remote.call_timeout and remote.idle_timeout.
+func (c *Config) validateTimeouts() error {
+	call, idle := c.CallTimeoutValue(), c.IdleTimeoutValue()
+	if call != 0 && (call < MinCallTimeout || call > MaxCallTimeout) {
+		return cfgErr("remote.call_timeout", "must be 0 (off) or %d to %d seconds, got %s",
+			int(MinCallTimeout/time.Second), int(MaxCallTimeout/time.Second), call)
+	}
+	if idle <= 0 {
+		return cfgErr("remote.idle_timeout", "must be positive, got %s", idle)
+	}
+	if idle < call {
+		return cfgErr("remote.idle_timeout", "%s must be at least remote.call_timeout (%s)", idle, call)
 	}
 	return nil
 }
