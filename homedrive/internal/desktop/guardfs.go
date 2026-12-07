@@ -31,6 +31,10 @@ type GuardFs struct {
 	cache     atomic.Pointer[guardCache]
 	snaps     *fpTable
 	transfers *fpTable
+
+	// Resolution (desktop-conflicts.md 6.5-6.8): event and audit sinks, and
+	// the .old.<N> names reserved by resolutions in flight.
+	conf conflictState
 }
 
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
