@@ -143,6 +143,10 @@ func parse(b []byte) Info {
 	return Info{State: st, Size: m.Size, ATime: m.ATime, Fingerprint: m.Fingerprint, Dirty: m.Dirty}
 }
 
+// Encodable reports whether Lookup can map rel to a metadata file; a name
+// it cannot map is always answered Unknown, so retrying is pointless.
+func Encodable(rel string) bool { return encodesAsIs(rel) }
+
 // encodesAsIs reports whether rclone's local-backend encoding leaves the
 // name unchanged, so the metadata path is the plain path. On Linux that
 // encoder (encoder.Base) rewrites NUL, "/" within a name and the names "."

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"sync"
@@ -57,22 +58,32 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
 	// sees an upload before it happens (desktop-conflicts.md section 5).
 	guard := NewGuardFs(ctx, f, withBounds(remoteOptions{CallTimeout: spec.CallTimeout, Log: slog.Default()}))
-	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vfsOptions(spec))
+	audit := guard.openAudit(spec.StateDir)
+	vopt := vfsOptions(spec)
+	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vopt)
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.
 	if _, err := mp.Mount(); err != nil {
+		closeQuietly(audit)
 		label, confined := appArmorLabel()
 		return nil, withAppArmorHint(fmt.Errorf("desktop: %w", err), label, confined)
 	}
 	// rclone disables the cache with only a log line (#234): refuse to run
 	// uncached, since cap, eviction and pinning all depend on it.
 	if err := requireDiskCache(mp.VFS.Stats()); err != nil {
+		closeQuietly(audit)
 		if uerr := mp.Unmount(); uerr != nil {
 			return nil, errors.Join(err, fmt.Errorf("desktop: unmount: %w", uerr))
 		}
 		return nil, err
 	}
-	return &rcloneMount{mp: mp, guard: guard}, nil
+	// Uploads fail retryably until the guard knows where the cache metadata is.
+	if !guard.attachVFS(mp.VFS.Stats(), vopt.FastFingerprint) {
+		closeQuietly(audit)
+		_ = mp.Unmount()
+		return nil, fmt.Errorf("desktop: VFS reports no cache metadata path: %w", ErrVFSCacheDisabled)
+	}
+	return &rcloneMount{mp: mp, guard: guard, audit: audit}, nil
 }
 
 var (
@@ -142,6 +153,7 @@ func mountOptions(spec Spec) *mountlib.Options {
 type rcloneMount struct {
 	mp    *mountlib.MountPoint
 	guard *GuardFs
+	audit io.Closer // the audit log, nil when it could not be opened
 }
 
 // Guard returns the GuardFs the VFS runs over (see guardProvider).
@@ -175,7 +187,10 @@ func (m *rcloneMount) LazyUnmount() error {
 	return nil
 }
 
-func (m *rcloneMount) Close() { m.mp.VFS.Shutdown() }
+func (m *rcloneMount) Close() {
+	m.mp.VFS.Shutdown() // the last uploads, and their audit lines, end here
+	closeQuietly(m.audit)
+}
 
 func (m *rcloneMount) Done() <-chan error { return m.mp.ErrChan }
 
