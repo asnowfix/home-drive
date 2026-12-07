@@ -101,6 +101,18 @@ func (r *RemoteCfg) UnmarshalYAML(n *yaml.Node) error {
 		r.Name = n.Value
 		return nil
 	}
+	// Node.Decode does not inherit KnownFields(true) from the top-level
+	// decoder, so reject unknown keys here (a typo would silently keep the
+	// default).
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			switch k := n.Content[i].Value; k {
+			case "name", "call_timeout", "idle_timeout":
+			default:
+				return cfgErr("remote", "unknown key %q", k)
+			}
+		}
+	}
 	type plain RemoteCfg // drops this method: no recursion
 	var p plain
 	if err := n.Decode(&p); err != nil {
@@ -241,9 +253,10 @@ func LoadOrDefault(path string, env Env, explicit bool) (*Config, error) {
 }
 
 // ApplyDefaults fills every unset key with its decided default. For the
-// numeric and duration keys, 0 is "unset": it cannot be told apart from an
-// omitted key, so an explicit 0 also selects the default. (Telling them apart
-// would need pointer fields; not worth it while no key needs 0 to mean "off".)
+// plain numeric and duration keys, 0 is "unset": it cannot be told apart from
+// an omitted key, so an explicit 0 also selects the default. The remote
+// timeouts are the exception: they are pointers, so an explicit 0 is kept
+// (remote.call_timeout: 0 turns call bounding off).
 func (c *Config) ApplyDefaults(env Env) {
 	setStr(&c.Remote, DefaultRemote)
 	if c.RemoteCfg.CallTimeout == nil {
@@ -349,8 +362,8 @@ func (c *Config) validateNumbers() error {
 func (c *Config) validateTimeouts() error {
 	call, idle := c.CallTimeoutValue(), c.IdleTimeoutValue()
 	if call != 0 && (call < MinCallTimeout || call > MaxCallTimeout) {
-		return cfgErr("remote.call_timeout", "must be 0 (off) or between %s and %s, got %s",
-			MinCallTimeout, MaxCallTimeout, call)
+		return cfgErr("remote.call_timeout", "must be 0 (off) or %d to %d seconds, got %s",
+			int(MinCallTimeout/time.Second), int(MaxCallTimeout/time.Second), call)
 	}
 	if idle <= 0 {
 		return cfgErr("remote.idle_timeout", "must be positive, got %s", idle)

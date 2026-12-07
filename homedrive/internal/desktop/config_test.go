@@ -101,6 +101,7 @@ func TestLoad_Invalid(t *testing.T) {
 		{"IdleBelowCall", "remote:\n  call_timeout: 10s\n  idle_timeout: 5s\n", "remote.idle_timeout", true},
 		{"IdleBelowDefaultCall", "remote:\n  call_timeout: 60s\n", "remote.idle_timeout", true},
 		{"IdleZero", "remote:\n  idle_timeout: 0s\n", "remote.idle_timeout", true},
+		{"UnknownRemoteKey", "remote:\n  call_timout: 3s\n", "remote", true},
 		{"RemoteMapBadName", "remote:\n  name: gdrive\n", "remote", true},
 	}
 	for _, tc := range tests {

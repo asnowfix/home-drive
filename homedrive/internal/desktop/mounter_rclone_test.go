@@ -191,6 +191,13 @@ func TestPrepareRclone_NetworkOptions(t *testing.T) {
 		{"Configured", 12 * time.Second, 12 * time.Second},
 		{"ZeroSelectsDefault", 0, DefaultIdleTimeout},
 	}
+	// prepareRclone mutates process-global rclone config: restore it.
+	ci0 := rclonefs.GetConfig(context.Background())
+	connect, timeout, retries := ci0.ConnectTimeout, ci0.Timeout, ci0.LowLevelRetries
+	t.Cleanup(func() {
+		ci := rclonefs.GetConfig(context.Background())
+		ci.ConnectTimeout, ci.Timeout, ci.LowLevelRetries = connect, timeout, retries
+	})
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
