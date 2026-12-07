@@ -385,7 +385,7 @@ guard matches what D0 would open.
    prints nothing. Verified: rclone writes metadata with
    `json.Encoder.SetIndent("", "\t")`.
 2. `systemctl --user disable --now homedrive-desktop-rclone.service`.
-3. Move the unmarked cache aside: `mv ~/.cache/home-drive ~/.cache/home-drive.d0`.
+3. Move the unmarked cache aside: `mv "${XDG_CACHE_HOME:-$HOME/.cache}/home-drive" "${XDG_CACHE_HOME:-$HOME/.cache}/home-drive.d0"`.
    Alternatively, set `cache.dir` in `desktop.yaml`.
 4. Keep `~/.config/homedrive/rclone.conf`: it is already the default
    `token_file`.

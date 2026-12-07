@@ -30,6 +30,10 @@ Type=notify
 Environment=HD_MOUNT=%h/HomeDrive HD_REMOTE=gdrive: HD_RCLONE=%h/.local/bin/rclone HD_CONFIG=%E/homedrive/rclone.conf
 # Optional, user-owned overrides (see above). Loaded after Environment=.
 EnvironmentFile=-%E/homedrive/desktop-rclone.env
+# Never open a cache that `homedrive mount` owns: rclone's vfs.New would re-queue its
+# dirty items before the mount fails, and upload them without homedrive's conflict check.
+# Exit 1 skips the unit without failing it, so Restart= does not loop.
+ExecCondition=/bin/sh -c 'test ! -e "%C/home-drive/.homedrive-cache.json"'
 # Clear the leftover of a crashed mount first, before mkdir (mkdir fails on a dead
 # endpoint). Only when it is an rclone FUSE mount whose daemon is gone (stat fails);
 # a live mount that is not ours is never touched.

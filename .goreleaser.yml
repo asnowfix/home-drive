@@ -34,6 +34,10 @@ nfpms:
     formats:
       - deb
     bindir: /usr/bin
+    # fuse3 provides the setuid fusermount3 that `homedrive mount` (desktop
+    # mode) needs. Only a Recommends: `dpkg -i` on a NAS ignores it.
+    recommends:
+      - fuse3
     contents:
       - src: homedrive/linux/homedrive@.service
         dst: /lib/systemd/system/homedrive@.service
@@ -50,6 +54,12 @@ nfpms:
       - src: homedrive/linux/config.yaml
         dst: /usr/share/doc/homedrive/config.yaml.example
         type: doc
+      # Desktop-mode USER unit, shipped disabled (#275). Not type: config:
+      # files under /usr are not conffiles; users override it with a drop-in.
+      - src: homedrive/linux/homedrive-desktop.service
+        dst: /usr/lib/systemd/user/homedrive-desktop.service
+        file_info:
+          mode: 0644
     scripts:
       postinstall: homedrive/linux/postinst.sh
 

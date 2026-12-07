@@ -8,6 +8,10 @@ and no Go code. Phases D1 and later of
 `homedrive mount`; this unit stays useful until then and is the baseline those
 phases are compared against.
 
+`homedrive mount` now has its own session unit: see
+[desktop-mount.md](desktop-mount.md), which also explains how to switch from this
+unit. Prefer it for new installs.
+
 Do not confuse it with NAS mode (`homedrive.service`, a two-way sync of a local
 folder): here nothing is synced. Files are fetched from Drive when opened and
 kept in a local cache.
@@ -207,7 +211,14 @@ Full data: design doc sections 3.2-3.3. The ones that matter day to day:
   appear on Drive (design 3.4, #146). If NAS mode syncs only a sub-folder, that
   folder is reachable both ways; edits propagate but disk use doubles.
 - **Never run this unit together with D1+ desktop mode (`homedrive mount`) on
-  the same mount point or the same token file.** Disable this unit first.
+  the same mount point or the same token file.** Disable this unit first; the
+  steps are in [desktop-mount.md](desktop-mount.md#switching-from-the-d0-rclone-mount-unit).
+- **Guard against homedrive's cache.** The unit has an `ExecCondition=` that
+  skips it, without marking it failed, when `%C/home-drive/.homedrive-cache.json`
+  exists. That file is written by `homedrive mount`. Without the guard, rclone
+  would open that cache, re-queue its dirty files and upload them without
+  homedrive's conflict check, and repeat it at every restart. To use this unit
+  again after `homedrive mount`, move the cache directory aside first.
 - Start and stop of this unit unmount a dead rclone mount on the mount point
   (never a live one).
 - Never point `--config` at another running instance's token file.
