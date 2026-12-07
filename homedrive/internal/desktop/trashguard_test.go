@@ -132,9 +132,9 @@ func TestTrashGuard_ListR(t *testing.T) {
 	}
 }
 
-// causeOf is the first step of rclone's cmd/mount2 translateError (fs.go): the
+// mount2Cause is the first step of rclone's cmd/mount2 translateError (fs.go): the
 // innermost error is matched against fs.ErrorPermissionDenied -> EPERM.
-func causeOf(err error) error {
+func mount2Cause(err error) error {
 	_, c := fserrors.Cause(err)
 	return c
 }
@@ -189,8 +189,8 @@ func TestTrashGuard_Refuses(t *testing.T) {
 			if !errors.Is(err, rclonefs.ErrorPermissionDenied) {
 				t.Fatalf("err = %v, want fs.ErrorPermissionDenied", err)
 			}
-			if causeOf(err) != rclonefs.ErrorPermissionDenied {
-				t.Errorf("mount2 would see %v, not the EPERM sentinel", causeOf(err))
+			if mount2Cause(err) != rclonefs.ErrorPermissionDenied {
+				t.Errorf("mount2 would see %v, not the EPERM sentinel", mount2Cause(err))
 			}
 			for _, c := range f.callLog()[before:] {
 				if strings.Contains(c, ".Trash") {
@@ -238,7 +238,7 @@ func TestTrashGuard_OnRealVFS(t *testing.T) {
 	v := vfs.New(context.Background(), g, opt)
 	defer v.Shutdown()
 
-	if err := v.Mkdir(".Trash-1004", 0o700); err == nil || causeOf(err) != rclonefs.ErrorPermissionDenied {
+	if err := v.Mkdir(".Trash-1004", 0o700); err == nil || mount2Cause(err) != rclonefs.ErrorPermissionDenied {
 		t.Errorf("Mkdir(.Trash-1004) = %v, want the EPERM sentinel", err)
 	}
 	// The parent is hidden, so the VFS fails the lookup before the guard sees it.

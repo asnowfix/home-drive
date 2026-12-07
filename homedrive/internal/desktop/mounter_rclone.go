@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sync"
 	"time"
@@ -55,7 +56,7 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	}
 	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
 	// sees an upload before it happens (desktop-conflicts.md section 5).
-	guard := NewGuardFs(ctx, f)
+	guard := NewGuardFs(ctx, f, withBounds(remoteOptions{CallTimeout: spec.CallTimeout, Log: slog.Default()}))
 	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vfsOptions(spec))
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.
