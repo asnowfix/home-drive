@@ -46,6 +46,10 @@ type Deps struct {
 	FilesystemSize func(path string) (int64, error)
 	IsMount        func(path string) (bool, error)
 	FilesystemID   func(path string) (string, error)
+	// RecoverStale lazily unmounts a dead fuse.rclone mount left at path by a
+	// crashed process (design desktop-session.md 6.3). It reports whether it
+	// did; nil selects the real one.
+	RecoverStale func(path string) (bool, error)
 	// Version is the build version reported by the control server.
 	Version string
 	// Feed is the change feed. Producers (the pin endpoints) hold it to Emit;
@@ -201,7 +205,7 @@ func startupChecks(cfg *Config, deps *Deps) (func(), *control.Runtime, error) {
 			_ = lock.Release()
 		}
 	}()
-	if err := CheckMountPoint(cfg.MountPoint, deps.IsMount); err != nil {
+	if err := checkMountPointRecovering(cfg.MountPoint, deps, CheckMountPoint); err != nil {
 		return nil, nil, err
 	}
 	if err := CheckCacheDir(cfg.Cache.Dir, deps.FilesystemID, nil); err != nil {
