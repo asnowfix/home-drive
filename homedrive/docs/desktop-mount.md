@@ -1,0 +1,227 @@
+# Desktop mode: `homedrive mount` as a session service
+
+`homedrive mount` mounts your Google Drive on `~/HomeDrive`, fetches files when
+you open them and keeps them in a local cache. The user unit
+`homedrive-desktop.service` runs it while you are logged in to a graphical
+session and stops it at logout.
+
+This is not NAS mode (`homedrive.service`, a two-way sync of a local folder),
+and it replaces the interim `rclone mount` unit described in
+[desktop-rclone-mount.md](desktop-rclone-mount.md). Design:
+[design/desktop-session.md](design/desktop-session.md).
+
+## Prerequisites
+
+- A desktop session that starts `graphical-session.target` (recent GNOME, KDE
+  Plasma 6). On other desktops use the [autostart fallback](#autostart-fallback).
+- `fuse3`, which provides the setuid `fusermount3`. The `.deb` recommends it,
+  so `apt install ./homedrive_*.deb` pulls it in; `dpkg -i` does not.
+- `~/HomeDrive` absent or empty.
+- Enough disk for the cache (`cache.max_size` in `desktop.yaml`).
+
+## Install
+
+From the `.deb`:
+
+```bash
+sudo apt install ./homedrive_<version>_<arch>.deb
+systemctl --user daemon-reload
+```
+
+The package puts the unit in `/usr/lib/systemd/user/` and leaves it disabled.
+Installing it starts nothing, for any user. After an upgrade, restart the unit
+yourself (`systemctl --user restart homedrive-desktop.service`); the restart
+drops the mount for a few seconds, so the package never does it.
+
+From a checkout, see [Checkout install](#checkout-install).
+
+## Token
+
+The token file is private to homedrive: never `~/.config/rclone/rclone.conf`,
+and never the token file of another running instance. Two processes refreshing
+one file race each other, and `homedrive mount` refuses to start when it finds
+the file locked or when it is NAS mode's `rclone_config`.
+
+```bash
+mkdir -p ~/.config/homedrive
+rclone config --config ~/.config/homedrive/rclone.conf   # create a Drive remote named "gdrive"
+chmod 600 ~/.config/homedrive/rclone.conf
+```
+
+Use your own OAuth client id (see [oauth-troubleshooting.md](oauth-troubleshooting.md)).
+
+## Configuration
+
+`~/.config/homedrive/desktop.yaml` is optional. Every key has a default, and a
+missing file means all defaults. A minimal file:
+
+```yaml
+remote: "gdrive:"          # the Drive root; "gdrive:sub/folder" mounts a subfolder
+mount_point: ~/HomeDrive   # written with an absolute path in practice
+cache:
+  max_size: 20GiB
+shutdown:
+  flush_timeout: 30s       # see "Stop budget" before raising it
+```
+
+Other keys: `token_file`, `state_dir`, `runtime_dir`, `cache.dir`,
+`poll_interval`. The agent finds the paths below from the environment of the
+systemd user manager, not from your shell:
+
+| What | Default |
+|---|---|
+| Token file | `$XDG_CONFIG_HOME/homedrive/rclone.conf` |
+| Cache | `$XDG_CACHE_HOME/home-drive` |
+| State | `$XDG_STATE_HOME/home-drive` |
+| Runtime dir (control socket) | `$XDG_RUNTIME_DIR/home-drive` |
+
+If you set `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` or `XDG_STATE_HOME` in
+`~/.bashrc`, the unit does not see it, so an agent started from a terminal and
+one started by the unit would use different directories. Set them in
+`~/.config/environment.d/10-xdg.conf` (`KEY=value` lines, read at login), or
+name the paths in `desktop.yaml`.
+
+## Start and stop
+
+Run these from a terminal inside the graphical session. The unit has
+`Requisite=graphical-session.target`, so a start from SSH or a text console is
+refused.
+
+```bash
+systemctl --user enable --now homedrive-desktop.service   # start now and at every login
+systemctl --user status homedrive-desktop.service
+journalctl --user -u homedrive-desktop.service -f
+systemctl --user disable --now homedrive-desktop.service  # stop now, not at the next login
+```
+
+`enable` links the unit under `graphical-session.target.wants/`; it is not
+started at boot, and not by linger. `Type=notify` means `start` returns once the
+mount and the control socket are up.
+
+If the agent exits (bad token, non-empty mount point, no network at start), the
+unit restarts it after 10 s, then 20 s, 40 s and so on up to 120 s, with no
+restart limit. After a crash, a dead FUSE mount can stay on the mount point;
+recovering it at start-up is issue #274.
+
+## Stop budget
+
+At logout or `systemctl stop`, systemd sends SIGTERM and the agent:
+
+1. closes the control socket (up to 4 s: pinner 2 s, control server 2 s);
+2. flushes pending uploads, for at most `shutdown.flush_timeout` (30 s) plus a
+   1 s guard;
+3. unmounts, lazily (`fusermount3 -u -z`) if a file is still open, then waits up
+   to 5 s for the FUSE loop.
+
+The worst case is about 41 s, inside `TimeoutStopSec=45`. A file that is held
+open (not necessarily modified) always takes the worst path, so expect 35 to 41
+s at logout in that case. Dirty files not uploaded by then stay in the cache and
+upload at the next start. If you raise `shutdown.flush_timeout`, raise
+`TimeoutStopSec` to at least `flush_timeout` + 15 s with a drop-in.
+
+## Drop-ins
+
+Do not edit the unit file: a package upgrade replaces it. Override it with a
+drop-in, which survives upgrades:
+
+```bash
+systemctl --user edit homedrive-desktop.service
+```
+
+```ini
+[Service]
+TimeoutStopSec=75
+```
+
+An empty `ExecStart=` line clears the packaged command before you set another.
+
+## Checkout install
+
+The unit's `ExecStart` is `/usr/bin/homedrive`. For a binary built from a
+checkout, install the unit and point it at your binary with a drop-in:
+
+```bash
+go build -o ~/.local/bin/homedrive ./homedrive/cmd/homedrive
+mkdir -p ~/.config/systemd/user
+cp homedrive/linux/homedrive-desktop.service ~/.config/systemd/user/
+systemctl --user edit homedrive-desktop.service
+```
+
+```ini
+[Service]
+ExecStart=
+ExecStart=%h/.local/bin/homedrive mount
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now homedrive-desktop.service
+```
+
+Do not change `ExecStart=` in the copied unit itself: the next `git pull`
+would then overwrite or conflict with your edit.
+
+## Switching from the D0 `rclone mount` unit
+
+Both units mount `~/HomeDrive` and use the same cache directory and token file,
+so only one may run. `homedrive mount` refuses to start when the mount point,
+the token or an unmarked cache is in use. The D0 unit has the opposite risk: if
+it started after `homedrive mount` had used the cache, rclone would re-queue the
+dirty files and upload them without homedrive's conflict check. The D0 unit
+therefore carries an `ExecCondition=` that skips it (shown as "skipped" in
+`systemctl --user status`, not as failed) while the cache has the
+`.homedrive-cache.json` marker that `homedrive mount` writes.
+
+To switch:
+
+1. Wait until no file is dirty. This prints nothing when the cache is clean:
+   `grep -rlE '"Dirty": true' "${XDG_CACHE_HOME:-$HOME/.cache}/home-drive/vfsMeta"`
+2. `systemctl --user disable --now homedrive-desktop-rclone.service`
+3. Move the D0 cache aside, since it has no marker:
+   `mv ~/.cache/home-drive ~/.cache/home-drive.d0`
+   (or set `cache.dir` in `desktop.yaml` to another directory). Files are
+   downloaded again on first use.
+4. Keep `~/.config/homedrive/rclone.conf`: it is the default token file.
+5. From a terminal in the graphical session:
+   `systemctl --user daemon-reload && systemctl --user enable --now homedrive-desktop.service`
+
+To go back, disable the new unit, then enable the D0 unit; move the cache aside
+first if `homedrive mount` has used it.
+
+## Autostart fallback
+
+On a desktop that does not start `graphical-session.target`, use an XDG
+autostart entry instead of the unit:
+
+```ini
+# ~/.config/autostart/homedrive-desktop.desktop
+[Desktop Entry]
+Type=Application
+Name=HomeDrive
+Comment=Google Drive on demand (homedrive desktop mode)
+Exec=/usr/bin/homedrive mount
+NoDisplay=true
+X-GNOME-HiddenUnderSystemd=true
+```
+
+`X-GNOME-HiddenUnderSystemd=true` makes `systemd-xdg-autostart-generator` skip
+the entry, so having both the file and the unit cannot start two agents. This
+is from the generator's man page and has not been tested here.
+
+Limits: no restart after a crash, no stop timeout, and the signal sent at logout
+depends on the desktop. Only SIGTERM and SIGINT trigger the flush; whether your
+desktop sends one has not been established.
+
+## Suspend and resume
+
+No unmount happens at suspend. Whether the kernel freezer copes with a task
+blocked in a FUSE request while the agent is frozen is not yet measured; the
+[live checklist](design/desktop-session-checklist.md) covers it, and the results
+will be added here.
+
+## Limits
+
+- The unit has no hardening directives: `fusermount3` is setuid, and
+  `NoNewPrivileges=` and the options that imply it would break the mount.
+- Without network, files not yet cached fail with `EIO` after the bounded
+  timeouts; cached files keep working and new writes are queued.
