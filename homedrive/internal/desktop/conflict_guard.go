@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -53,9 +52,9 @@ const (
 // dst to it (design M1: operations.Copy verifies dst itself and removes it by
 // ID on a mismatch, so every outcome must leave dst describing the remote).
 //
-// Detect-only (#246): a conflict is logged at WARN and the local content is
-// uploaded over the remote one, exactly as without the guard. Resolutions are
-// added by #247.
+// A conflict is resolved by newer_wins (conflict_resolve.go): the loser is
+// kept at <path>.old.<N>. When the remote wins, the object returned is the
+// rebased form, whose content is the local one kept at the .old.<N>.
 func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, src rclonefs.ObjectInfo, opts ...rclonefs.OpenOption) (rclonefs.Object, error) {
 	c := g.cache.Load()
 	if c == nil {
@@ -66,17 +65,21 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 	if err != nil {
 		return nil, err
 	}
-	dec, err := g.decide(ctx, c, p, cur, src)
+	dec, source, err := g.decide(ctx, c, p, cur, src)
 	if err != nil {
 		return nil, err
 	}
-	var o rclonefs.Object
+	var o, content rclonefs.Object
 	switch dec {
-	case decPut, decDeleted:
+	case decPut:
 		o, err = g.remote.Put(ctx, in, src, opts...)
+	case decDeleted:
+		o, err = g.keepModified(ctx, in, src, source, opts)
 	case decNothing:
 		o = cur
-	default: // decUpdate, decConflict: by the ID of the file at the path now
+	case decConflict:
+		o, content, err = g.resolveConflict(ctx, c, cur, in, src, source, opts)
+	default: // decUpdate: by the ID of the file at the path now
 		o = cur
 		err = cur.Update(ctx, in, src, opts...)
 	}
@@ -86,10 +89,18 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
 	g.recordTransfer(ctx, p, o)
 	if dst != nil {
-		dst.rebind(o, nil)
+		dst.rebind(o, content)
 		return nil, nil
 	}
-	return g.wrap(o), nil
+	return g.wrapContent(o, content), nil
+}
+
+// wrapContent wraps o, in the rebased form when content is set.
+func (g *GuardFs) wrapContent(o, content rclonefs.Object) rclonefs.Object {
+	if content == nil {
+		return g.wrap(o)
+	}
+	return &guardObject{g: g, inner: o, content: content}
 }
 
 // currentAt returns the remote's own object at p, nil when there is none.
@@ -102,23 +113,22 @@ func (g *GuardFs) currentAt(ctx context.Context, p string) (rclonefs.Object, err
 }
 
 // decide applies the table of design 6.4.
-func (g *GuardFs) decide(ctx context.Context, c *guardCache, p string, cur rclonefs.Object, src rclonefs.ObjectInfo) (decision, error) {
+// source is where the base came from (the base_source log field).
+func (g *GuardFs) decide(ctx context.Context, c *guardCache, p string, cur rclonefs.Object, src rclonefs.ObjectInfo) (dec decision, source string, err error) {
 	if cur != nil && isGoogleDoc(ctx, cur) {
-		return decUpdate, nil // Drive refuses; not a conflict
+		return decUpdate, "", nil // Drive refuses; not a conflict
 	}
 	if isCopy, err := g.isConflictCopy(ctx, c, p); err != nil {
-		return 0, err
+		return 0, "", err
 	} else if isCopy {
-		return plainOrPut(cur), nil
+		return plainOrPut(cur), "", nil
 	}
 	base, source := g.baseOf(p, c)
 	if cur == nil {
 		if base == "" {
-			return decPut, nil
+			return decPut, source, nil
 		}
-		slog.Warn("remote deleted or renamed while edited locally; keeping the edit as a new file",
-			"op", "conflict", "path", p, "resolution", "delete_vs_modify:keep_modified", "base_source", source)
-		return decDeleted, nil
+		return decDeleted, source, nil
 	}
 	var changed bool
 	if base == "" {
@@ -127,18 +137,15 @@ func (g *GuardFs) decide(ctx context.Context, c *guardCache, p string, cur rclon
 		changed = fpChanged(base, rclonefs.Fingerprint(ctx, cur, c.fast))
 	}
 	if base != "" && !changed {
-		return decUpdate, nil
+		return decUpdate, source, nil
 	}
 	if sameContent(ctx, cur, src) {
-		return decNothing, nil
+		return decNothing, source, nil
 	}
 	if !changed {
-		return decUpdate, nil
+		return decUpdate, source, nil
 	}
-	slog.Warn("conflict detected: both sides changed; uploading the local version over the remote one (detect-only)",
-		"op", "conflict", "path", p, "base_source", source,
-		"local_mtime", src.ModTime(ctx), "remote_mtime", cur.ModTime(ctx))
-	return decConflict, nil
+	return decConflict, source, nil
 }
 
 func plainOrPut(cur rclonefs.Object) decision {

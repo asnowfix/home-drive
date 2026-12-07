@@ -14,6 +14,9 @@ import (
 
 const localEdit = "local edit"
 
+// oldPut is the call that keeps the local content when the remote wins.
+const oldPut = "PutUnchecked a.txt.old.1"
+
 // calledWith reports whether the fake saw a call "op path".
 func calledWith(f *fakeDriveFs, call string) bool { return slices.Contains(f.callLog(), call) }
 
@@ -57,7 +60,7 @@ func scenarios() []scenario {
 			e.item(t, p, "", true)
 			e.cacheFile(t, p, localEdit)
 			return held(t, e)
-		}, "conflict detected", "Update a.txt"},
+		}, "conflict detected", oldPut},
 		{"no base, remote older", func(t *testing.T, e *guardEnv) rclonefs.Object {
 			e.f.seed(p, "remote", now.Add(-time.Hour))
 			e.item(t, p, "", true)
@@ -89,7 +92,7 @@ func scenarios() []scenario {
 			o := e.dirtyEdit(t, p, "base", now)
 			e.f.seed(p, "remote edit", now.Add(time.Hour))
 			return o
-		}, "conflict detected", "Update a.txt"},
+		}, "conflict detected", oldPut},
 		{"base, remote touched only", func(t *testing.T, e *guardEnv) rclonefs.Object {
 			o := e.dirtyEdit(t, p, "base", now)
 			e.f.seed(p, "base", now.Add(time.Hour))
@@ -113,13 +116,17 @@ func TestGuard_Detect(t *testing.T) {
 			if tt.warn == "" && strings.Contains(buf.String(), `"op":"conflict"`) {
 				t.Errorf("unexpected conflict log: %s", buf.String())
 			}
-			for _, call := range []string{"Update a.txt", "Put a.txt"} {
+			for _, call := range []string{"Update a.txt", "Put a.txt", oldPut} {
 				if want := call == tt.call; calledWith(e.f, call) != want {
 					t.Errorf("%q called = %v, want %v (calls %v)", call, !want, want, e.f.callLog())
 				}
 			}
-			if ff := e.f.byName("a.txt"); ff == nil || string(ff.data) != localEdit {
-				t.Errorf("remote content after upload = %v, want %q (detect-only uploads as before)", ff, localEdit)
+			ff := e.f.byName("a.txt")
+			if tt.call != oldPut && (ff == nil || string(ff.data) != localEdit) {
+				t.Errorf("remote content after upload = %v, want %q", ff, localEdit)
+			}
+			if tt.call == oldPut && (ff == nil || string(ff.data) == localEdit) {
+				t.Errorf("the remote winner was overwritten: %v", ff)
 			}
 		})
 	}
@@ -197,8 +204,8 @@ func TestGuard_AtomicSave(t *testing.T) {
 			if got := conflictLogged(buf); got != tt.want {
 				t.Errorf("conflict detected = %v, want %v: %s", got, tt.want, buf.String())
 			}
-			if !calledWith(e.f, "Update "+p) {
-				t.Errorf("no update by ID: %v", e.f.callLog())
+			if !calledWith(e.f, "Update "+p) && !calledWith(e.f, "PutUnchecked "+p+".old.1") {
+				t.Errorf("neither an update by ID nor a copy of the loser: %v", e.f.callLog())
 			}
 		})
 	}
