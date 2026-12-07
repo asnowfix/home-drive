@@ -77,12 +77,18 @@ func (g *GuardFs) Features() *rclonefs.Features { return g.features }
 
 // List implements fs.Fs, wrapping the objects.
 func (g *GuardFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, error) {
+	if inRootTrash(dir) {
+		return nil, rclonefs.ErrorDirNotFound
+	}
 	entries, err := g.remote.List(ctx, dir)
-	return g.wrapEntries(entries), err
+	return g.wrapEntries(withoutRootTrash(entries)), err
 }
 
 // NewObject implements fs.Fs.
 func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object, error) {
+	if inRootTrash(remote) {
+		return nil, rclonefs.ErrorObjectNotFound
+	}
 	o, err := g.remote.NewObject(ctx, remote)
 	if err != nil {
 		return nil, err
@@ -92,12 +98,20 @@ func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object
 
 // Put implements fs.Fs. Skeleton: forwards.
 func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) (rclonefs.Object, error) {
+	if inRootTrash(src.Remote()) {
+		return nil, errTrashRefused
+	}
 	o, err := g.remote.Put(ctx, in, src, options...)
 	return g.wrapResult(o, err)
 }
 
 // Mkdir implements fs.Fs.
-func (g *GuardFs) Mkdir(ctx context.Context, dir string) error { return g.remote.Mkdir(ctx, dir) }
+func (g *GuardFs) Mkdir(ctx context.Context, dir string) error {
+	if inRootTrash(dir) {
+		return errTrashRefused
+	}
+	return g.remote.Mkdir(ctx, dir)
+}
 
 // Rmdir implements fs.Fs.
 func (g *GuardFs) Rmdir(ctx context.Context, dir string) error { return g.remote.Rmdir(ctx, dir) }
@@ -109,6 +123,9 @@ func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) 
 	if !ok {
 		return nil, rclonefs.ErrorCantMove
 	}
+	if inRootTrash(remote) {
+		return nil, errTrashRefused
+	}
 	o, err := do.Move(ctx, unwrapObject(src), remote)
 	return g.wrapResult(o, err)
 }
@@ -118,6 +135,9 @@ func (g *GuardFs) Copy(ctx context.Context, src rclonefs.Object, remote string) 
 	do, ok := g.remote.(rclonefs.Copier)
 	if !ok {
 		return nil, rclonefs.ErrorCantCopy
+	}
+	if inRootTrash(remote) {
+		return nil, errTrashRefused
 	}
 	o, err := do.Copy(ctx, unwrapObject(src), remote)
 	return g.wrapResult(o, err)
@@ -129,6 +149,9 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	do, ok := g.remote.(rclonefs.DirMover)
 	if !ok {
 		return rclonefs.ErrorCantDirMove
+	}
+	if inRootTrash(dstRemote) {
+		return errTrashRefused
 	}
 	if sg, ok := src.(*GuardFs); ok {
 		src = sg.remote
@@ -166,7 +189,7 @@ func (g *GuardFs) ListR(ctx context.Context, dir string, callback rclonefs.ListR
 		return rclonefs.ErrorNotImplemented
 	}
 	return do.ListR(ctx, dir, func(entries rclonefs.DirEntries) error {
-		return callback(g.wrapEntries(entries))
+		return callback(g.wrapEntries(withoutRootTrash(entries)))
 	})
 }
 
