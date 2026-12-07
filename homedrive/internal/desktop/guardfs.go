@@ -30,10 +30,30 @@ type GuardFs struct {
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
 // remote's own, so rclone's cache directories (vfs/<Name>/<Root>) and every
 // fs.Fingerprint string are identical to those of the unwrapped Fs.
-func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
+//
+// With withBounds and a positive call timeout, every call to remote goes
+// through a boundedFs (design desktop-guardfs.md section 5.2); without, remote
+// is used as is.
+func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *GuardFs {
+	var o guardOptions
+	for _, apply := range opts {
+		apply(&o)
+	}
+	if o.bounds != nil && o.bounds.CallTimeout > 0 {
+		remote = newBoundedFs(ctx, remote, *o.bounds)
+	}
 	g := &GuardFs{remote: remote}
 	g.features = guardFeatures(ctx, g, remote)
 	return g
+}
+
+type guardOptions struct{ bounds *remoteOptions }
+
+type guardOption func(*guardOptions)
+
+// withBounds bounds every remote call of the GuardFs (see NewGuardFs).
+func withBounds(o remoteOptions) guardOption {
+	return func(g *guardOptions) { g.bounds = &o }
 }
 
 // guardFeatures builds the feature set with rclone's wrapper idiom (Fill from
@@ -45,7 +65,7 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
 // (fail closed). WriteDirSetModTime, WriteMetadata and UserMetadata are left
 // false too: the methods behind them (DirSetModTime, SetMetadata) are not
 // forwarded.
-func guardFeatures(ctx context.Context, g *GuardFs, remote rclonefs.Fs) *rclonefs.Features {
+func guardFeatures(ctx context.Context, g rclonefs.Fs, remote rclonefs.Fs) *rclonefs.Features {
 	all := &rclonefs.Features{
 		CaseInsensitive: true, DuplicateFiles: true, ReadMimeType: true, WriteMimeType: true,
 		ReadMetadata:    true,
