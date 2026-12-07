@@ -129,7 +129,7 @@ func TestBreaker_ProbeSlotReleasedAtCallTimeout(t *testing.T) {
 				t.Fatalf("second probe after call_timeout: err = %v, started = %d", err, started.Load())
 			}
 			r.finish(t, release)
-			<-ch
+			_ = <-ch
 		})
 	}
 }

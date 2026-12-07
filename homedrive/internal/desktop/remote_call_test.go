@@ -119,7 +119,7 @@ func TestBoundedCall_AbandonedCapRefusesWithoutStartingGoroutine(t *testing.T) {
 		ch := r.start(ctx, opMeta, hang(release))
 		waitFor(t, "call to start", func() bool { return r.clk.Pending() >= 1 })
 		cancel()
-		recvErr(t, ch)
+		_ = recvErr(t, ch)
 	}
 	if got := r.c.Abandoned(); got != 2 {
 		t.Fatalf("abandoned = %d, want 2", got)
@@ -236,7 +236,7 @@ func TestBoundedCall_NoGoroutineLeak(t *testing.T) {
 		ch := r.start(context.Background(), opMeta, hang(release))
 		waitFor(t, "deadline timer", func() bool { return r.clk.Pending() >= 1 })
 		r.clk.Advance(rigCallTimeout)
-		recvErr(t, ch)
+		_ = recvErr(t, ch)
 		r.clk.Advance(rigProbeInterval) // let the breaker admit the next probe
 	}
 	close(release)
