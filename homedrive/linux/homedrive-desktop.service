@@ -1,0 +1,41 @@
+# homedrive desktop mode (`homedrive mount`), bound to the graphical session.
+# Design: homedrive/docs/design/desktop-session.md  Docs: homedrive/docs/desktop-mount.md
+# USER unit, shipped disabled in /usr/lib/systemd/user/ by the homedrive .deb.
+# Enable per user, from inside the graphical session:
+#   systemctl --user enable --now homedrive-desktop.service
+# Never WantedBy=default.target: with linger it would mount at boot, without a session.
+[Unit]
+Description=homedrive desktop mode (Google Drive on demand)
+Documentation=https://github.com/asnowfix/home-drive/blob/main/homedrive/docs/desktop-mount.md
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+# Never give up restarting (#88); RestartSteps= below spaces the retries out.
+StartLimitIntervalSec=0
+
+[Service]
+# homedrive sends READY=1 once the mount and the control socket are up, and
+# STOPPING=1 when the flush starts, after the control socket has closed
+# (internal/desktop/notify.go, run.go).
+Type=notify
+# /usr/bin from the .deb. A checkout install overrides this in a drop-in
+# (homedrive/docs/desktop-mount.md).
+ExecStart=/usr/bin/homedrive mount
+# No ExecStop=: SIGTERM closes the control socket, flushes uploads
+# (shutdown.flush_timeout, default 30 s) and unmounts, lazily if a file is
+# still open. Worst case is about flush_timeout + 11 s, so keep TimeoutStopSec
+# above that.
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=10
+RestartSteps=4
+RestartMaxDelaySec=120
+# No hardening directives, on purpose. fusermount3 is setuid: NoNewPrivileges=
+# breaks it, and in a user manager SystemCallFilter=, RestrictNamespaces=,
+# MemoryDenyWriteExecute= and similar imply NoNewPrivileges=. If the
+# Protect*/Private* set ever took effect, it would hide the mount in a private
+# namespace. No RuntimeDirectory=: homedrive creates $XDG_RUNTIME_DIR/home-drive
+# itself (mode 0700) and refuses a looser mode.
+
+[Install]
+WantedBy=graphical-session.target

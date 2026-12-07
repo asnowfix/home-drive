@@ -64,3 +64,24 @@ jobs:
           for f in dist/homedrive_*.deb; do
             ! dpkg-deb -f "${f}" Depends Recommends | grep -q python3-nautilus
           done
+
+      # Desktop session unit (design desktop-session.md section 11).
+      - name: Inspect the homedrive package (desktop unit)
+        run: |
+          set -euo pipefail
+          for f in dist/homedrive_*.deb; do
+            echo "=== ${f}"
+            dpkg-deb -I "${f}"
+            dpkg-deb -c "${f}"
+            # The user unit ships at the packaged path.
+            dpkg-deb -c "${f}" | grep -q ' ./usr/lib/systemd/user/homedrive-desktop.service$'
+            # fuse3 is recommended, never required (a NAS installs with dpkg -i).
+            dpkg-deb -f "${f}" Recommends | grep -q 'fuse3'
+            ! dpkg-deb -f "${f}" Depends | grep -q 'fuse'
+          done
+          unit=homedrive/linux/homedrive-desktop.service
+          grep -q '^WantedBy=graphical-session.target$' "${unit}"
+          # No default.target, and no hardening (it breaks setuid fusermount3).
+          ! grep -qE '^(WantedBy=default.target|NoNewPrivileges|Protect|Private|SystemCallFilter|RestrictNamespaces|MemoryDenyWriteExecute)' "${unit}"
+          # The D0 unit must skip when homedrive owns the cache.
+          grep -q '^ExecCondition=.*homedrive-cache.json' homedrive/linux/homedrive-desktop-rclone.service
