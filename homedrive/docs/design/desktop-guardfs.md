@@ -521,6 +521,15 @@ outside Drive's own trash, and visible to every other client.
      trash directory, and GNOME Files offers "Delete permanently", which goes to
      Drive's trash (`use_trash`) *(inferred; M2 re-run confirms)*.
 
+**Built (#262).** #254 measured that `.Trash-<uid>` is created and that `x-gvfs-notrash` does
+not reach GLib. From source, go-fuse mount2 cannot do better: its options go to
+`fusermount3 -o` (or the `mount(2)` data string), and only util-linux `mount(8)` writes
+`x-*` options to `/run/mount/utab`. So `trashguard.go` implements the hide-and-refuse form:
+root listings omit the names, lookups below them are not-found, and `Mkdir`, `Put`, `Move`,
+`Copy` and `DirMove` into them return `fs.ErrorPermissionDenied` (mount2 `translateError`:
+`fserrors.Cause`, then EPERM). Existing folders on Drive are hidden, never deleted. What GNOME
+Files shows is not established until a manual check.
+
 ## 6. Alternatives considered
 
 **A1. rclone options only** (`--contimeout`, `--timeout`, `--low-level-retries 1`). This is
