@@ -102,23 +102,27 @@ func (g *GuardFs) auditConflictError(path string, err error) {
 // reserves it, atomically with respect to other claims, so two resolutions in
 // flight never choose the same name. inUse reports names taken on Drive or in
 // the cache. The returned func releases the reservation.
-func (c *conflictState) claim(m *oldsuffix.Matcher, p string, inUse func(string) bool) (string, func()) {
+func (c *conflictState) claim(m *oldsuffix.Matcher, p string, inUse func(string) bool) (string, func(), error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reserved == nil {
 		c.reserved = map[string]struct{}{}
 	}
-	base, n := oldsuffix.NextOldN(m, p, func(name string) bool {
+	taken := func(name string) bool {
 		_, held := c.reserved[name]
 		return held || inUse(name)
-	})
+	}
+	base, n := oldsuffix.NextOldN(m, p, taken)
 	name := m.Format(base, n)
+	if taken(name) { // NextOldN gave up at its cap
+		return "", nil, fmt.Errorf("%w for %s", errNoFreeOldName, p)
+	}
 	c.reserved[name] = struct{}{}
 	return name, func() {
 		c.mu.Lock()
 		delete(c.reserved, name)
 		c.mu.Unlock()
-	}
+	}, nil
 }
 
 // openConflictAudit opens <stateDir>/audit.jsonl (0600, append) and returns

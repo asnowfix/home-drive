@@ -87,7 +87,11 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 		return nil, err
 	}
 	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
-	g.recordTransfer(ctx, p, o)
+	if content != nil {
+		g.recordTransfer(ctx, p, content) // the cache holds the local content
+	} else {
+		g.recordTransfer(ctx, p, o)
+	}
 	if dst != nil {
 		dst.rebind(o, content)
 		return nil, nil

@@ -44,6 +44,8 @@ type fakeDriveFs struct {
 	calls []string
 	fails map[string]error
 	now   time.Time
+
+	corruptPut bool // the next PutUnchecked stores a damaged copy
 }
 
 type fakeDriveFile struct {
@@ -277,6 +279,9 @@ func (f *fakeDriveFs) PutUnchecked(_ context.Context, in io.Reader, src rclonefs
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.corruptPut {
+		f.corruptPut, data = false, append(data[:len(data):len(data)], '!')
+	}
 	f.next++
 	ff := &fakeDriveFile{
 		id: fmt.Sprintf("id%03d", f.next), remote: src.Remote(), data: data,

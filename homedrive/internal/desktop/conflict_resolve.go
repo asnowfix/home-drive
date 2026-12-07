@@ -19,6 +19,13 @@ import (
 // errNoSuffix is returned when the ".old.<N>" format could not be compiled.
 var errNoSuffix = errors.New("desktop: .old.<N> suffix format unavailable")
 
+// errCopyMismatch is returned when the uploaded .old.<N> does not have the
+// size and MD5 of the local content.
+var errCopyMismatch = errors.New("desktop: uploaded conflict copy differs from the local content")
+
+// errNoFreeOldName is returned when no .old.<N> name is free.
+var errNoFreeOldName = errors.New("desktop: no free .old.<N> name")
+
 // oldPlan is where the loser of a conflict goes (design 6.6).
 type oldPlan struct {
 	path    string
@@ -68,7 +75,9 @@ func (g *GuardFs) resolveConflict(ctx context.Context, c *guardCache, cur rclone
 	if err != nil {
 		return nil, nil, g.conflictFailed(p, plan.path, err)
 	}
-	g.InjectChange(p, rclonefs.EntryObject)
+	if remoteWins {
+		g.InjectChange(p, rclonefs.EntryObject) // the VFS must fetch the winner
+	}
 	g.InjectChange(plan.path, rclonefs.EntryObject)
 	slog.Info("conflict resolved", "op", "conflict", "path", p, "resolution", resolution, "old_path", plan.path, "reused_copy", plan.reuse != nil)
 	g.publishResolved(p, resolution, plan.path)
@@ -110,7 +119,19 @@ func (g *GuardFs) keepLocalAside(ctx context.Context, plan oldPlan, in io.Reader
 	if put == nil {
 		put = g.remote.Put
 	}
-	return put(ctx, in, rclonefs.NewOverrideRemote(src, plan.path), opts...)
+	o, err := put(ctx, in, rclonefs.NewOverrideRemote(src, plan.path), opts...)
+	if err != nil {
+		return nil, err
+	}
+	// dst is rebased to the winner: a bad copy reaching operations.Copy's
+	// verify would make it trash the winner by ID. Check here instead.
+	if !sameContent(ctx, o, src) {
+		if rerr := o.Remove(ctx); rerr != nil {
+			slog.Warn("could not remove a corrupt conflict copy", "op", "conflict", "old_path", plan.path, "error", rerr)
+		}
+		return nil, fmt.Errorf("%w: %s", errCopyMismatch, plan.path)
+	}
+	return o, nil
 }
 
 // truncated rounds t to the remote's precision, as newer_wins compares.
@@ -173,8 +194,12 @@ func (g *GuardFs) planOld(ctx context.Context, c *guardCache, p string, loser rc
 			return true
 		}
 		st := c.probe.Lookup(n).State
-		return st != cacheprobe.None && (st != cacheprobe.Unknown || cacheprobe.Encodable(n))
+		// Unknown too: rclone may cache a name under an encoded form.
+		return st != cacheprobe.None
 	}
-	old, release := g.conf.claim(m, p, inUse)
+	old, release, err := g.conf.claim(m, p, inUse)
+	if err != nil {
+		return oldPlan{}, err
+	}
 	return oldPlan{path: old, release: release}, nil
 }

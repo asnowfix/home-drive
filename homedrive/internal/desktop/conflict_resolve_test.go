@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,40 +17,6 @@ import (
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
 )
-
-// recEvents records published events (the syncer.Publisher method set).
-type recEvents struct {
-	mu   sync.Mutex
-	got  []recEvent
-	fail error
-}
-
-type recEvent struct {
-	topic   string
-	payload map[string]any
-}
-
-func (r *recEvents) Topic(parts ...string) string { return strings.Join(parts, "/") }
-
-func (r *recEvents) PublishJSON(topic string, payload any) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.fail != nil {
-		return r.fail
-	}
-	r.got = append(r.got, recEvent{topic, payload.(map[string]any)})
-	return nil
-}
-
-func (r *recEvents) topics() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var out []string
-	for _, e := range r.got {
-		out = append(out, e.topic)
-	}
-	return out
-}
 
 // resolveEnv is a guardEnv with event, audit and change-injection recorders.
 type resolveEnv struct {
@@ -221,7 +186,10 @@ func TestGuard_OldN_Collision(t *testing.T) {
 		{"on Drive", func(r *resolveEnv, _ *testing.T) { r.f.seed("a.txt.old.1", "other", t0) }, "a.txt.old.2"},
 		{"only in the cache", func(r *resolveEnv, t *testing.T) { r.item(t, "a.txt.old.1", "", true) }, "a.txt.old.2"},
 		{"reserved by a resolution in flight", func(r *resolveEnv, _ *testing.T) {
-			_, release := r.g.conf.claim(defaultSuffix, "a.txt", func(string) bool { return false })
+			_, release, err := r.g.conf.claim(defaultSuffix, "a.txt", func(string) bool { return false })
+			if err != nil {
+				t.Fatal(err)
+			}
 			t.Cleanup(release)
 		}, "a.txt.old.2"},
 		{"1 and 2 taken", func(r *resolveEnv, _ *testing.T) {
@@ -403,62 +371,6 @@ func TestGuard_RetryReusesCopy(t *testing.T) {
 	})
 }
 
-func TestGuard_Conflict_EventsOptional(t *testing.T) {
-	t.Run("nil sinks", func(t *testing.T) {
-		e := newGuardEnv(t)
-		captureLog(t)
-		now := time.Now()
-		dst := e.dirtyEdit(t, "a.txt", "base", now)
-		e.f.seed("a.txt", "remote edit", now.Add(-time.Hour))
-		if _, err := e.copyThrough(dst, fakeSrc{remote: "a.txt", modTime: now, data: localEdit}); err != nil {
-			t.Fatal(err)
-		}
-		if ff := e.f.byName("a.txt.old.1"); ff == nil {
-			t.Error("no copy kept")
-		}
-	})
-	t.Run("a failing publisher does not fail the resolution", func(t *testing.T) {
-		r := newResolveEnv(t)
-		r.ev.fail = errors.New("broker down")
-		now := time.Now()
-		dst, src := r.conflictAt(t, now.Add(-time.Hour), now)
-		if _, err := r.copyThrough(dst, src); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(r.log.String(), "failed to publish conflict event") {
-			t.Errorf("no WARN for the failed publish: %s", r.log)
-		}
-	})
-}
-
-func TestOpenConflictAudit_Append(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
-	for i := range 2 {
-		au, f, err := openConflictAudit(dir, slog.Default())
-		if err != nil {
-			t.Fatal(err)
-		}
-		au.Log(store.AuditEntry{Op: "conflict", Path: "p", OldPath: "p.old.1", Resolution: "newer_wins:local"})
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(filepath.Join(dir, auditFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n := strings.Count(string(b), "\n"); n != i+1 {
-			t.Errorf("after open %d: %d lines, want %d (append)", i+1, n, i+1)
-		}
-	}
-	st, err := os.Stat(filepath.Join(dir, auditFileName))
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Errorf("audit log mode = %v, %v; want 0600", st, err)
-	}
-	if _, _, err := openConflictAudit(filepath.Join(dir, auditFileName, "x"), slog.Default()); err == nil {
-		t.Error("a state dir below a file opened without error")
-	}
-}
-
 func contains(l []string, s string) bool {
 	for _, v := range l {
 		if v == s {
@@ -466,4 +378,64 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestGuard_Conflict_CorruptCopy(t *testing.T) {
+	r := newResolveEnv(t)
+	now := time.Now()
+	dst, src := r.conflictAt(t, now.Add(time.Hour), now)
+	r.f.corruptPut = true
+	if _, err := r.copyThrough(dst, src); !errors.Is(err, errCopyMismatch) {
+		t.Fatalf("error = %v, want errCopyMismatch", err)
+	}
+	if c, _ := r.content("a.txt"); c != "remote edit" {
+		t.Errorf("the winner was touched: %q", c)
+	}
+	if _, ok := r.content("a.txt.old.1"); ok {
+		t.Error("the corrupt copy was left on Drive")
+	}
+	if lines := r.auditLines(t); len(lines) != 1 || lines[0].Error == "" {
+		t.Errorf("audit = %+v", lines)
+	}
+}
+
+func TestGuard_OldN_UnknownCacheState(t *testing.T) {
+	r := newResolveEnv(t)
+	now := time.Now()
+	dst, src := r.conflictAt(t, now.Add(-time.Hour), now)
+	p := filepath.Join(r.meta, "a.txt.old.1") // unreadable metadata: Unknown
+	if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.copyThrough(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.content("a.txt.old.2"); !ok {
+		t.Errorf("an Unknown cache entry must count as taken: %v", r.f.callLog())
+	}
+}
+
+func TestGuard_Conflict_RemoteNewer_RecordsCopy(t *testing.T) {
+	r := newResolveEnv(t)
+	now := time.Now()
+	dst, src := r.conflictAt(t, now.Add(time.Hour), now)
+	if _, err := r.copyThrough(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	want := fp(dst.view())
+	if got, _ := r.g.transfers.get("a.txt"); got != want {
+		t.Errorf("transfer record = %q, want the kept copy's %q (the cache holds the local content)", got, want)
+	}
+}
+
+func TestGuard_Conflict_LocalNewer_NoPathInjection(t *testing.T) {
+	r := newResolveEnv(t)
+	now := time.Now()
+	dst, src := r.conflictAt(t, now.Add(-time.Hour), now)
+	if _, err := r.copyThrough(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	if contains(r.injected, "a.txt") {
+		t.Errorf("injected %v: the path itself keeps its object when the local edit wins", r.injected)
+	}
 }
