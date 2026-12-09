@@ -436,6 +436,11 @@ no-op success, reported as pinned through the ancestor.
   `upload`, `upload_retrying` and `download_queued`. D2 adds `transfer_errors`, `remote_changes`
   and `drive_reachable`. The extension draws nothing for a state that is not listed.
 - **`state`** is one of `starting`, `mounted` or `stopping`.
+- **`drive`** is the breaker's view of Drive (desktop-guardfs.md 5.3). `reachable` is `null` until
+  the first remote call completes, then `true` or `false`. `last_ok` and `last_error` are RFC 3339
+  UTC timestamps of the last reachable-class and unreachable-class result, `null` until one happens.
+  `last_error` is a time, not a message (D2 defaults, #241). A change of `reachable` writes a
+  `mount` record to the feed. Meaningful only when `features` lists `drive_reachable`; without it the block is all `null`.
 - **`seq`** is the feed position when the document was built.
 - **`quota`** is `null` until the first refresh. It is refreshed at most every 5 min and never
   fetched live per request (the status-v2 rule).

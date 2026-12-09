@@ -3,9 +3,11 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
@@ -97,6 +99,58 @@ func TestRun_StatusWiring(t *testing.T) {
 		t.Errorf("features = %s", got)
 	}
 
+	cancel()
+	if err := <-errc; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+// issueGuardMount is a mount whose VFS runs over a GuardFs.
+type issueGuardMount struct {
+	statsMount
+	g *GuardFs
+}
+
+func (m issueGuardMount) Guard() *GuardFs { return m.g }
+
+// TestRun_StatusIssueWiring checks that a failed transfer recorded by the
+// GuardFs shows as the issue of its path in /v1/status, and that the mount
+// document lists transfer_errors.
+func TestRun_StatusIssueWiring(t *testing.T) {
+	cfg, env := runFixture(t)
+	f := newFakeMount()
+	deps, _ := newDeps(env, f, &fakeNotifier{})
+	g := NewGuardFs(context.Background(), newFakeDriveFs())
+	g.issues.Record("a.txt", codeUploadFailed, "upload", errors.New("drive said no"))
+	deps.Mounter = mounterFunc(func(Spec) (Mount, error) { return issueGuardMount{statsMount{f, control.CacheStats{}}, g}, nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- Run(ctx, cfg, deps) }()
+	sock := filepath.Join(cfg.RuntimeDir, control.SocketName)
+	waitFor(t, "control socket", func() bool { _, err := os.Stat(sock); return err == nil })
+
+	_, body := unixPost(t, sock, "/v1/status", `{"paths":["a.txt","b.txt"]}`)
+	var doc struct{ Items []map[string]any }
+	if err := json.Unmarshal(body, &doc); err != nil || len(doc.Items) != 2 {
+		t.Fatalf("status = %s (%v)", body, err)
+	}
+	is, _ := doc.Items[0]["issue"].(map[string]any)
+	if is["code"] != "upload_failed" || is["op"] != "upload" || is["message"] != "drive said no" || is["tries"] != float64(1) {
+		t.Errorf("issue of a.txt = %v", doc.Items[0]["issue"])
+	}
+	if doc.Items[1]["issue"] != nil {
+		t.Errorf("issue of b.txt = %v", doc.Items[1]["issue"])
+	}
+	var mount []byte
+	waitFor(t, "the mount document", func() bool {
+		c, b := unixGet(t, sock, "/v1/mount")
+		mount = b
+		return c == 200
+	})
+	if !strings.Contains(string(mount), `"transfer_errors"`) {
+		t.Errorf("mount document lacks transfer_errors: %s", mount)
+	}
 	cancel()
 	if err := <-errc; err != nil {
 		t.Fatalf("Run: %v", err)

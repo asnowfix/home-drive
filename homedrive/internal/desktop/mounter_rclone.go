@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os/exec"
 	"sync"
 	"time"
@@ -53,22 +55,42 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("desktop: open remote %q: %w", spec.Remote, err)
 	}
-	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, f, mountOptions(spec), vfsOptions(spec))
+	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
+	// sees an upload before it happens (desktop-conflicts.md section 5).
+	guard := NewGuardFs(ctx, f, withBounds(remoteOptions{CallTimeout: spec.CallTimeout, Log: slog.Default()}))
+	audit := guard.openAudit(spec.StateDir)
+	vopt := vfsOptions(spec)
+	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vopt)
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.
 	if _, err := mp.Mount(); err != nil {
+		closeQuietly(audit)
 		label, confined := appArmorLabel()
 		return nil, withAppArmorHint(fmt.Errorf("desktop: %w", err), label, confined)
 	}
 	// rclone disables the cache with only a log line (#234): refuse to run
 	// uncached, since cap, eviction and pinning all depend on it.
 	if err := requireDiskCache(mp.VFS.Stats()); err != nil {
-		if uerr := mp.Unmount(); uerr != nil {
-			return nil, errors.Join(err, fmt.Errorf("desktop: unmount: %w", uerr))
-		}
-		return nil, err
+		return nil, errors.Join(err, abortMount(mp, audit))
 	}
-	return &rcloneMount{mp: mp}, nil
+	// Uploads fail retryably until the guard knows where the cache metadata is.
+	if !guard.attachVFS(mp.VFS.Stats(), vopt.FastFingerprint) {
+		err := fmt.Errorf("desktop: VFS reports no cache metadata path: %w", ErrVFSCacheDisabled)
+		return nil, errors.Join(err, abortMount(mp, audit))
+	}
+	return &rcloneMount{mp: mp, guard: guard, audit: audit}, nil
+}
+
+// abortMount undoes a mount that did not become usable: unmount first (it
+// shuts the VFS down, whose last uploads write audit lines), then close the
+// audit log. It returns the unmount error, if any.
+func abortMount(mp *mountlib.MountPoint, audit io.Closer) error {
+	err := mp.Unmount()
+	closeQuietly(audit)
+	if err != nil {
+		return fmt.Errorf("desktop: unmount: %w", err)
+	}
+	return nil
 }
 
 var (
@@ -97,7 +119,23 @@ func prepareRclone(spec Spec) error {
 	if err := config.SetCacheDir(spec.CacheDir); err != nil {
 		return fmt.Errorf("desktop: set cache dir %q: %w", spec.CacheDir, err)
 	}
+	applyNetworkOptions(spec)
 	return nil
+}
+
+// applyNetworkOptions sets rclone's process-global network bounds for desktop
+// mode (design desktop-guardfs.md section 5.6). Only prepareRclone calls it,
+// and only `homedrive mount` runs prepareRclone: NAS mode keeps rclone's
+// defaults.
+func applyNetworkOptions(spec Spec) {
+	ci := rclonefs.GetConfig(context.Background())
+	idle := spec.IdleTimeout
+	if idle <= 0 {
+		idle = DefaultIdleTimeout
+	}
+	ci.ConnectTimeout = rclonefs.Duration(ConnectTimeout)
+	ci.Timeout = rclonefs.Duration(idle)
+	ci.LowLevelRetries = LowLevelRetries
 }
 
 func vfsOptions(spec Spec) *vfscommon.Options {
@@ -108,6 +146,13 @@ func vfsOptions(spec Spec) *vfscommon.Options {
 	o.CacheMaxAge = rclonefs.Duration(spec.CacheMaxAge)
 	o.CachePollInterval = rclonefs.Duration(spec.CachePoll)
 	o.PollInterval = rclonefs.Duration(spec.PollInterval)
+	// No grace period after the last close (#288). rclone keeps the closed
+	// item of P alive for 5 s by default; an atomic save (rename over P) in
+	// that window leaves the old item's timer running, and its late close
+	// stamps the old remote mtime and a Dirty=false metadata over the new
+	// file. Cached ranges stay in the metadata, so a re-open does not
+	// re-download.
+	o.HandleCaching = 0
 	return &o
 }
 
@@ -119,7 +164,14 @@ func mountOptions(spec Spec) *mountlib.Options {
 }
 
 // rcloneMount adapts a mountlib.MountPoint to Mount.
-type rcloneMount struct{ mp *mountlib.MountPoint }
+type rcloneMount struct {
+	mp    *mountlib.MountPoint
+	guard *GuardFs
+	audit io.Closer // the audit log, nil when it could not be opened
+}
+
+// Guard returns the GuardFs the VFS runs over (see guardProvider).
+func (m *rcloneMount) Guard() *GuardFs { return m.guard }
 
 func (m *rcloneMount) Busy() bool { return m.mp.VFS.Busy() }
 
@@ -149,7 +201,10 @@ func (m *rcloneMount) LazyUnmount() error {
 	return nil
 }
 
-func (m *rcloneMount) Close() { m.mp.VFS.Shutdown() }
+func (m *rcloneMount) Close() {
+	m.mp.VFS.Shutdown() // the last uploads, and their audit lines, end here
+	closeQuietly(m.audit)
+}
 
 func (m *rcloneMount) Done() <-chan error { return m.mp.ErrChan }
 

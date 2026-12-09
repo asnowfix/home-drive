@@ -37,11 +37,16 @@ import (
     _ "github.com/rclone/rclone/cmd/mount2"
     "github.com/rclone/rclone/fs/rc"
     _ "github.com/rclone/rclone/backend/local" // VFS cache storage (#234)
+    "github.com/rclone/rclone/fs/hash"         // GuardFs object wrapper: Hash(ctx, hash.Type) (#245)
 )
 ```
 
+`fs/hash` is unavoidable there: `fs.Object` declares `Hash(ctx, hash.Type)`, so
+`guardObject` must name the type, and no rclone package re-exports it. It is
+already linked through `fs` (binary size unchanged).
+
 A CI grep (`.github/workflows/homedrive.yml`) fails on any import of `vfs*`,
-`cmd/*` or `fs/rc*` outside those paths. `backend/local` is allowed only
+`cmd/*`, `fs/rc*` or `fs/hash` outside those paths. `backend/local` is allowed only
 there too: rclone's VFS cache stores data through it, and without it rclone
 only logs an error and mounts uncached (#234), so `homedrive mount` refuses
 to start without the disk cache. NAS-mode code imports only `backend/drive`.

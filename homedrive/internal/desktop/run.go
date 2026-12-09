@@ -27,6 +27,10 @@ type Spec struct {
 	MinFreeSpace int64
 	CachePoll    time.Duration
 	PollInterval time.Duration
+	// CallTimeout bounds one metadata call (0 = off); IdleTimeout becomes
+	// rclone's Timeout. Zero IdleTimeout selects DefaultIdleTimeout.
+	CallTimeout time.Duration
+	IdleTimeout time.Duration
 }
 
 // Mounter mounts a Spec. The production implementation is RcloneMounter; tests
@@ -109,6 +113,8 @@ func Run(ctx context.Context, cfg *Config, deps Deps) error {
 		MinFreeSpace: int64(cfg.Cache.MinFreeSpace),
 		CachePoll:    cfg.Cache.PollInterval.Duration,
 		PollInterval: cfg.PollInterval.Duration,
+		CallTimeout:  cfg.CallTimeoutValue(),
+		IdleTimeout:  cfg.IdleTimeoutValue(),
 	}
 	// Computed before mounting, on the parent only, so it never touches FUSE.
 	resolved := resolveMountPoint(cfg.MountPoint)
