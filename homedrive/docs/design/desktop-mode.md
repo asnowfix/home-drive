@@ -484,9 +484,10 @@ Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
 
 This replaces rclone's silent "keep local, overwrite remote". Measured limits
 (desktop-conflicts.md section 14): a dirty file
-re-opened with I/O after a re-list and then touched loses its base and the
-conflict is missed (#287); and a restart loses the snapshot and transfer tables
-(the item metadata still gives the base).
+that the VFS re-lists without a Drive change notification (the Drive poll is
+failing, or the directory listing expired first), is then re-opened with I/O and
+touched, loses its base and the conflict is missed (#287); and a restart loses
+the snapshot and transfer tables (the item metadata still gives the base).
 
 Pending the maintainer's agreement (desktop-conflicts.md section 14, questions
 1 and 3): reading the base from rclone's item metadata instead of a fingerprint

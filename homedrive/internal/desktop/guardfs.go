@@ -30,6 +30,7 @@ type GuardFs struct {
 	// of a dirty item, transfers the last version transferred per path.
 	cache     atomic.Pointer[guardCache]
 	snaps     *fpTable
+	gaps      *gapTable // uploads that returned before rclone cleared Dirty
 	transfers *fpTable
 
 	// Resolution (desktop-conflicts.md 6.5-6.8): event and audit sinks, and
@@ -41,7 +42,7 @@ type GuardFs struct {
 // remote's own, so rclone's cache directories (vfs/<Name>/<Root>) and every
 // fs.Fingerprint string are identical to those of the unwrapped Fs.
 func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
-	g := &GuardFs{remote: remote, snaps: newFPTable(maxSnapshots), transfers: newFPTable(maxTransfers)}
+	g := &GuardFs{remote: remote, snaps: newFPTable(maxSnapshots), gaps: newGapTable(), transfers: newFPTable(maxTransfers)}
 	g.features = guardFeatures(ctx, g, remote)
 	return g
 }
@@ -221,7 +222,7 @@ func (g *GuardFs) ChangeNotify(ctx context.Context, fn func(string, rclonefs.Ent
 	g.relay.set(fn)
 	proxy := make(chan time.Duration)
 	if do, ok := g.remote.(rclonefs.ChangeNotifier); ok {
-		do.ChangeNotify(ctx, g.relay.forward, proxy)
+		do.ChangeNotify(ctx, g.forward, proxy)
 	}
 	go func() {
 		defer close(proxy)
@@ -248,7 +249,14 @@ func (g *GuardFs) ChangeNotify(ctx context.Context, fn func(string, rclonefs.Ent
 // the parent directory listing. It reports false when the VFS has not
 // registered its callback yet.
 func (g *GuardFs) InjectChange(path string, typ rclonefs.EntryType) bool {
+	g.snapshotChanged(path, typ)
 	return g.relay.Inject(path, typ)
+}
+
+// forward is the callback handed to the remote's ChangeNotify.
+func (g *GuardFs) forward(path string, typ rclonefs.EntryType) {
+	g.snapshotChanged(path, typ)
+	g.relay.forward(path, typ)
 }
 
 // wrapResult wraps a Put/Move/Copy result, keeping a nil object nil (a typed
