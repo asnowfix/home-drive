@@ -3,6 +3,8 @@ package desktop
 import (
 	"testing"
 	"time"
+
+	rclonefs "github.com/rclone/rclone/fs"
 )
 
 const (
@@ -101,6 +103,33 @@ func TestGuardRealVFS_AtomicSave(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestGuardRealVFS_AtomicSaveCrashWindow answers the question of #288: after
+// an atomic save, the item metadata on disk must say Dirty until the upload,
+// so a restart (a crash) still uploads the edit. With rclone's 5 s
+// handle-caching the old item's late close wrote Dirty=false over it.
+func TestGuardRealVFS_AtomicSaveCrashWindow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the handle-caching window")
+	}
+	e := newRealEnvProd(t, map[string]string{"a.txt": baseContent})
+	e.opt.WriteBack = rclonefs.Duration(time.Hour) // never uploads before the "crash"
+	e.restart(true)
+	e.read("a.txt")
+	e.write(".goutputstream-ABC123", localEdit)
+	e.rename(".goutputstream-ABC123", "a.txt")
+	e.waitDirty("a.txt")
+	time.Sleep(time.Duration(e.opt.HandleCaching) + time.Second) // the old item has closed
+	if !e.probe.Lookup("a.txt").Dirty {
+		t.Fatal("metadata says Dirty=false after the old item closed: a crash now drops the edit")
+	}
+	e.opt.WriteBack = rclonefs.Duration(time.Second)
+	e.restart(true)
+	e.waitUploaded("a.txt")
+	if got, _ := e.remoteBody("a.txt"); got != localEdit {
+		t.Errorf("a.txt on Drive after restart = %q, want %q", got, localEdit)
 	}
 }
 

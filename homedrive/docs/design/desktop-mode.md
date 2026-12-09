@@ -483,8 +483,7 @@ Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
   are logged (slog) and written to `<state_dir>/audit.jsonl`.
 
 This replaces rclone's silent "keep local, overwrite remote". Measured limits
-(desktop-conflicts.md section 14): an atomic save within `--vfs-handle-caching`
-(5 s) of reading the old file gets the old file's mtime (#288); a dirty file
+(desktop-conflicts.md section 14): a dirty file
 re-opened with I/O after a re-list and then touched loses its base and the
 conflict is missed (#287); and a restart loses the snapshot and transfer tables
 (the item metadata still gives the base).
