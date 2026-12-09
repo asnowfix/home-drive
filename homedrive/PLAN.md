@@ -1101,7 +1101,11 @@ beside NAS mode's `homedrive run`, in the same binary.
     real Drive remote.
 - [ ] D2: `GuardFs` + bounded timeouts (#177).
 - [ ] D3: session unit, suspend/resume (#178).
-- [ ] D4: conflicts (#179).
+- [x] D4: conflicts (#179, epic #243). `GuardFs` detects a remote change
+    since the local edit started and applies `newer_wins` with the loser kept
+    as `<path>.old.<N>` on Drive; events and audit line per conflict; verified
+    under a real rclone VFS over a local-backend remote (no live Drive, no
+    FUSE mount), see `docs/design/desktop-conflicts.md` section 14.
 - [ ] D5: pinning + observability (#180).
 
 ---

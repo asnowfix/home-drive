@@ -163,3 +163,36 @@ func TestGuardObject_RebindRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestGuard_SetModTime_Dirty: touching a file with unuploaded changes must
+// not stamp the remote (it would skew newer_wins) and takes no snapshot.
+func TestGuard_SetModTime_Dirty(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name      string
+		dirty     bool
+		wantErr   error
+		wantStamp bool
+	}{
+		{"dirty: refused, rclone treats it as a no-op", true, rclonefs.ErrorCantSetModTime, false},
+		{"clean: forwarded", false, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newGuardEnv(t)
+			captureLog(t)
+			e.f.seed("a.txt", "base", t0)
+			o, _ := e.g.NewObject(ctx, "a.txt")
+			e.item(t, "a.txt", fp(o), tt.dirty)
+			if err := o.SetModTime(ctx, t0.Add(time.Hour)); !errors.Is(err, tt.wantErr) {
+				t.Errorf("SetModTime = %v, want %v", err, tt.wantErr)
+			}
+			if got := calledWith(e.f, "SetModTime a.txt"); got != tt.wantStamp {
+				t.Errorf("remote SetModTime called = %v, want %v", got, tt.wantStamp)
+			}
+			if e.g.snaps.size() != 0 {
+				t.Error("a touch took a snapshot")
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"time"
 
 	rclonefs "github.com/rclone/rclone/fs"
@@ -26,6 +27,17 @@ type GuardFs struct {
 	features *rclonefs.Features
 	relay    notifyRelay
 	health   *remoteHealth // the breaker's state; nil without withBounds
+
+	// Conflict detection (desktop-conflicts.md 6.3): cache is set by the
+	// mounter once the VFS exists; snaps holds the base saved across a rename
+	// of a dirty item, transfers the last version transferred per path.
+	cache     atomic.Pointer[guardCache]
+	snaps     *fpTable
+	transfers *fpTable
+
+	// Resolution (desktop-conflicts.md 6.5-6.8): event and audit sinks, and
+	// the .old.<N> names reserved by resolutions in flight.
+	conf conflictState
 }
 
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
@@ -41,7 +53,7 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *G
 	for _, apply := range opts {
 		apply(&o)
 	}
-	g := &GuardFs{}
+	g := &GuardFs{snaps: newFPTable(maxSnapshots), transfers: newFPTable(maxTransfers)}
 	if o.bounds != nil {
 		bo := *o.bounds
 		next := bo.OnChange
@@ -131,13 +143,14 @@ func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object
 	return g.wrap(o), nil
 }
 
-// Put implements fs.Fs. Skeleton: forwards.
+// Put implements fs.Fs: a new file, or one the VFS has no remote object for.
+// It goes through the conflict check (conflict_guard.go), which may turn it
+// into an update of the file already at the path.
 func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) (rclonefs.Object, error) {
 	if inRootTrash(src.Remote()) {
 		return nil, errTrashRefused
 	}
-	o, err := g.remote.Put(ctx, in, src, options...)
-	return g.wrapResult(o, err)
+	return g.upload(ctx, nil, in, src, options...)
 }
 
 // Mkdir implements fs.Fs.
@@ -158,7 +171,9 @@ func (g *GuardFs) Rmdir(ctx context.Context, dir string) error {
 }
 
 // Move implements fs.Mover. Drive type-asserts its own object type, so the
-// wrapper is removed from src and put back on the result.
+// wrapper is removed from src and put back on the result. The base of a dirty
+// source is saved first: rclone recomputes the item's fingerprint from the
+// object Move returns, which would make a remote change the new base.
 func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) (rclonefs.Object, error) {
 	do, ok := g.remote.(rclonefs.Mover)
 	if !ok {
@@ -167,7 +182,12 @@ func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) 
 	if inRootTrash(remote) {
 		return nil, errTrashRefused
 	}
+	from := src.Remote()
+	snap := g.snapshotMove(from)
 	o, err := do.Move(ctx, unwrapObject(src), remote)
+	if err == nil {
+		g.moved(from, remote, snap)
+	}
 	return g.wrapResult(o, err)
 }
 
@@ -197,7 +217,12 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	if sg, ok := src.(*GuardFs); ok {
 		src = sg.remote
 	}
-	return do.DirMove(ctx, src, srcRemote, dstRemote)
+	err := do.DirMove(ctx, src, srcRemote, dstRemote)
+	if err == nil {
+		g.snaps.delPrefix(srcRemote)
+		g.transfers.delPrefix(srcRemote)
+	}
+	return err
 }
 
 // Purge implements fs.Purger.
