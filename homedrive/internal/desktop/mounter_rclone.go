@@ -122,6 +122,13 @@ func vfsOptions(spec Spec) *vfscommon.Options {
 	o.CacheMaxAge = rclonefs.Duration(spec.CacheMaxAge)
 	o.CachePollInterval = rclonefs.Duration(spec.CachePoll)
 	o.PollInterval = rclonefs.Duration(spec.PollInterval)
+	// No grace period after the last close (#288). rclone keeps the closed
+	// item of P alive for 5 s by default; an atomic save (rename over P) in
+	// that window leaves the old item's timer running, and its late close
+	// stamps the old remote mtime and a Dirty=false metadata over the new
+	// file. Cached ranges stay in the metadata, so a re-open does not
+	// re-download.
+	o.HandleCaching = 0
 	return &o
 }
 

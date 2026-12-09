@@ -627,7 +627,14 @@ cache file at `P` from the old remote object and saves the old item's metadata
 over the renamed one's (the dirty flag reads false for a moment). The upload
 then carries the old file's mtime, so `newer_wins` can pick the remote over a
 fresh save. The tests wait out the handle-caching window before the rename to
-test the guard rather than this rclone race. Not fixed here.
+test the guard rather than this rclone race. Fixed in #288 by setting
+`HandleCaching = 0` in `vfsOptions`: no old item outlives its last close, so
+nothing closes over a renamed file. The metadata on disk stayed `Dirty=false`
+from that late close until the upload, so a crash in the window dropped the
+edit (measured: `TestGuardRealVFS_AtomicSaveCrashWindow` failed before the
+change). Cost, measured on x86: a cached open+read+close goes from 74 us to
+370 us; the cached ranges stay in the item metadata, so nothing is
+downloaded again.
 
 Not measured: behaviour under clock skew for the "no base" rule (not in #248's
 list; the rule compares the remote mtime with the cache file's mtime plus one
