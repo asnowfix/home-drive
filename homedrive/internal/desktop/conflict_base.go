@@ -179,6 +179,26 @@ func (g *GuardFs) snapshotMove(from string) string {
 	return fp
 }
 
+// snapshotChanged keeps the base of a dirty file across a remote change
+// (design 6.3, #287). The notification comes before the VFS re-lists the
+// directory, and a later re-open with I/O makes the re-listed object item.o:
+// File.SetModTime then recomputes the item's fingerprint from it
+// (Item.setModTime), and the remote's version would become the base. A clean
+// path costs one metadata read, a dirty one at most one table entry (the
+// snapshot ends with the upload, and the table is bounded).
+func (g *GuardFs) snapshotChanged(path string, typ rclonefs.EntryType) {
+	c := g.cache.Load()
+	if c == nil || typ != rclonefs.EntryObject {
+		return
+	}
+	if _, ok := g.snaps.get(path); ok || !c.lookupMeta(path).Dirty {
+		return
+	}
+	if fp, source := g.baseOf(path, c); source != baseNone {
+		g.snaps.put(path, fp)
+	}
+}
+
 // moved updates the tables after a successful Move from -> to.
 func (g *GuardFs) moved(from, to, snap string) {
 	g.forget(from)

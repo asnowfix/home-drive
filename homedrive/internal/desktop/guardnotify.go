@@ -16,9 +16,6 @@ type notifyRelay struct {
 
 func (r *notifyRelay) set(fn func(string, rclonefs.EntryType)) { r.fn.Store(&fn) }
 
-// forward is the callback handed to the remote's ChangeNotify.
-func (r *notifyRelay) forward(path string, typ rclonefs.EntryType) { r.Inject(path, typ) }
-
 // Inject calls the stored VFS callback; false when none is registered.
 func (r *notifyRelay) Inject(path string, typ rclonefs.EntryType) bool {
 	fn := r.fn.Load()

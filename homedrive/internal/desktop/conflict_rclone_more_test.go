@@ -9,6 +9,7 @@ import (
 	"time"
 
 	rclonefs "github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/vfs"
 )
 
 func md5hex(s string) string {
@@ -98,49 +99,89 @@ func TestGuardRealVFS_TouchDirty(t *testing.T) {
 	}
 }
 
-// TestGuardRealVFS_TouchAfterRelist is the "remaining loss of the base" of
-// design 6.3: re-list after a remote change, re-open the dirty file, touch
-// it. File.SetModTime reaches Item.setModTime, which recomputes the
-// fingerprint from item.o, and the re-open with I/O made item.o the re-listed
-// object: the base is lost and the conflict missed (#287).
-func TestGuardRealVFS_TouchAfterRelist(t *testing.T) {
-	t.Skip("known failure, see #287")
-	buf := captureLog(t)
-	e := dirtyWithRemoteEdit(t, time.Now().Add(-time.Minute))
-	before := e.probe.Lookup("a.txt").Fingerprint
-	e.g.InjectChange("a.txt", rclonefs.EntryObject) // what a Drive poll does: the next listing is fresh
-	if _, err := e.v.ReadDir(""); err != nil {
-		t.Fatal(err)
+// TestGuardRealVFS_AfterRelist covers the "remaining loss of the base" of
+// design 6.3: the VFS re-lists after a remote change, the dirty file is
+// re-opened with I/O (which makes item.o the re-listed object, _checkObject),
+// and the handle then changes the file. File.SetModTime reaches
+// Item.setModTime, which recomputes the fingerprint from item.o: the base is
+// lost and the conflict missed (#287). A write or a truncate does not
+// recompute it; they are here to keep it that way. GuardFs therefore
+// snapshots the base of a dirty path when the change notification arrives.
+func TestGuardRealVFS_AfterRelist(t *testing.T) {
+	tests := []struct {
+		name   string
+		flag   int
+		mutate func(t *testing.T, n vfs.Node, h vfs.Handle)
+		// wantLocal is what a.txt holds on Drive afterwards when the local
+		// side wins (the mutation carries the newest mtime).
+		wantLocal string
+	}{
+		{"touch", os.O_RDONLY, func(t *testing.T, n vfs.Node, _ vfs.Handle) {
+			if err := n.SetModTime(time.Now().Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}, localEdit},
+		{"write", os.O_RDWR, func(t *testing.T, _ vfs.Node, h vfs.Handle) {
+			if _, err := h.WriteAt([]byte("Z"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, "Zocal edit"},
+		{"truncate", os.O_RDWR, func(t *testing.T, _ vfs.Node, h vfs.Handle) {
+			if err := h.Truncate(5); err != nil {
+				t.Fatal(err)
+			}
+		}, "local"},
+		{"write then touch", os.O_RDWR, func(t *testing.T, n vfs.Node, h vfs.Handle) {
+			if _, err := h.WriteAt([]byte("Z"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.SetModTime(time.Now().Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}, "Zocal edit"},
 	}
-	n, err := e.v.Stat("a.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o, ok := n.DirEntry().(rclonefs.Object); !ok || o.Size() != int64(len(remoteEdit)) {
-		t.Fatalf("the re-list did not give the VFS the remote version: %v", n.DirEntry())
-	}
-	h, err := e.v.OpenFile("a.txt", os.O_RDONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The open is lazy: only I/O makes the handle open the cache item and
-	// set item.o to the re-listed object.
-	if _, err := h.Read(make([]byte, 1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := n.SetModTime(time.Now().Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if got := e.probe.Lookup("a.txt").Fingerprint; got != before {
-		t.Errorf("fingerprint after re-open and touch = %q, want the base %q", got, before)
-	}
-	_ = h.Close()
-	e.waitUploaded("a.txt")
-	if got, _ := e.remoteBody("a.txt.old.1"); got != remoteEdit {
-		t.Errorf("a.txt.old.1 = %q: the conflict was missed", got)
-	}
-	if e.ev.count("conflict.detected") != 1 || !strings.Contains(buf.String(), `"base_source":"item"`) {
-		t.Errorf("events %+v\n%s", e.ev.got, buf)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := captureLog(t)
+			e := dirtyWithRemoteEdit(t, time.Now().Add(-time.Minute))
+			e.g.InjectChange("a.txt", rclonefs.EntryObject) // what a Drive poll does: the next listing is fresh
+			if _, err := e.v.ReadDir(""); err != nil {
+				t.Fatal(err)
+			}
+			n, err := e.v.Stat("a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o, ok := n.DirEntry().(rclonefs.Object); !ok || o.Size() != int64(len(remoteEdit)) {
+				t.Fatalf("the re-list did not give the VFS the remote version: %v", n.DirEntry())
+			}
+			h, err := e.v.OpenFile("a.txt", tt.flag, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The open is lazy: only I/O makes the handle open the cache
+			// item and set item.o to the re-listed object.
+			if _, err := h.Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			tt.mutate(t, n, h)
+			_ = h.Close()
+			e.waitUploaded("a.txt")
+			if got, _ := e.remoteBody("a.txt.old.1"); got != remoteEdit {
+				t.Errorf("a.txt.old.1 = %q, want %q: the conflict was missed", got, remoteEdit)
+			}
+			if got, _ := e.remoteBody("a.txt"); got != tt.wantLocal {
+				t.Errorf("a.txt = %q, want %q", got, tt.wantLocal)
+			}
+			// The touch rewrites the item's fingerprint: the base must come
+			// from the snapshot taken when the change was notified.
+			if !strings.Contains(buf.String(), `"base_source":"snapshot"`) {
+				t.Errorf("the base did not come from the snapshot:\n%s", buf)
+			}
+			if e.ev.count("conflict.detected") != 1 {
+				t.Errorf("events %+v\n%s", e.ev.got, buf)
+			}
+		})
 	}
 }
 

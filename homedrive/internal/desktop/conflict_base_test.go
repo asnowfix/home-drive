@@ -223,3 +223,43 @@ func TestGuard_BaseOf_Order(t *testing.T) {
 		})
 	}
 }
+
+func TestGuard_SnapshotChanged(t *testing.T) {
+	tests := []struct {
+		name     string
+		typ      rclonefs.EntryType
+		dirty    bool
+		item     bool
+		presnap  string
+		wantSnap string
+	}{
+		{"dirty object", rclonefs.EntryObject, true, true, "", "fp-base"},
+		{"clean object", rclonefs.EntryObject, false, true, "", ""},
+		{"directory", rclonefs.EntryDirectory, true, true, "", ""},
+		{"no item", rclonefs.EntryObject, false, false, "", ""},
+		{"existing snapshot kept", rclonefs.EntryObject, true, true, "fp-older", "fp-older"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newGuardEnv(t)
+			if tt.item {
+				e.item(t, "d/a.txt", "fp-base", tt.dirty)
+			}
+			if tt.presnap != "" {
+				e.g.snaps.put("d/a.txt", tt.presnap)
+			}
+			e.g.snapshotChanged("d/a.txt", tt.typ)
+			got, _ := e.g.snaps.get("d/a.txt")
+			if got != tt.wantSnap {
+				t.Errorf("snapshot = %q, want %q", got, tt.wantSnap)
+			}
+		})
+	}
+	t.Run("cache not attached", func(t *testing.T) {
+		g := NewGuardFs(context.Background(), newFakeDriveFs())
+		g.snapshotChanged("a", rclonefs.EntryObject) // must not panic
+		if g.snaps.size() != 0 {
+			t.Error("snapshot taken without a cache")
+		}
+	})
+}
