@@ -255,7 +255,7 @@ func (g *GuardFs) InjectChange(path string, typ rclonefs.EntryType) bool {
 // forward is the callback handed to the remote's ChangeNotify.
 func (g *GuardFs) forward(path string, typ rclonefs.EntryType) {
 	g.snapshotChanged(path, typ)
-	g.relay.Inject(path, typ)
+	g.relay.forward(path, typ)
 }
 
 // wrapResult wraps a Put/Move/Copy result, keeping a nil object nil (a typed

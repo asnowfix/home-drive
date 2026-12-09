@@ -231,13 +231,18 @@ func TestGuard_SnapshotChanged(t *testing.T) {
 		dirty    bool
 		item     bool
 		presnap  string
+		transfer string // last transfer record of the path
 		wantSnap string
 	}{
-		{"dirty object", rclonefs.EntryObject, true, true, "", "fp-base"},
-		{"clean object", rclonefs.EntryObject, false, true, "", ""},
-		{"directory", rclonefs.EntryDirectory, true, true, "", ""},
-		{"no item", rclonefs.EntryObject, false, false, "", ""},
-		{"existing snapshot kept", rclonefs.EntryObject, true, true, "fp-older", "fp-older"},
+		{"dirty object", rclonefs.EntryObject, true, true, "", "", "fp-base"},
+		{"clean object", rclonefs.EntryObject, false, true, "", "", ""},
+		{"directory", rclonefs.EntryDirectory, true, true, "", "", ""},
+		{"no item", rclonefs.EntryObject, false, false, "", "", ""},
+		{"existing snapshot kept", rclonefs.EntryObject, true, true, "fp-older", "", "fp-older"},
+		{"transfer matches the item", rclonefs.EntryObject, true, true, "", "fp-base", "fp-base"},
+		// Put returned, rclone has not cleared Dirty: the item still has the
+		// old fingerprint, the transfer record the uploaded one.
+		{"after an upload, before Dirty clears", rclonefs.EntryObject, true, true, "", "fp-uploaded", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -247,6 +252,9 @@ func TestGuard_SnapshotChanged(t *testing.T) {
 			}
 			if tt.presnap != "" {
 				e.g.snaps.put("d/a.txt", tt.presnap)
+			}
+			if tt.transfer != "" {
+				e.g.transfers.put("d/a.txt", tt.transfer)
 			}
 			e.g.snapshotChanged("d/a.txt", tt.typ)
 			got, _ := e.g.snaps.get("d/a.txt")
@@ -262,4 +270,23 @@ func TestGuard_SnapshotChanged(t *testing.T) {
 			t.Error("snapshot taken without a cache")
 		}
 	})
+}
+
+// TestGuard_PollNotificationSnapshots: a change reported by the remote's own
+// ChangeNotify (the Drive poll) takes the snapshot, then reaches the VFS.
+func TestGuard_PollNotificationSnapshots(t *testing.T) {
+	n := &notifyingFake{fakeDriveFs: newFakeDriveFs()}
+	g := NewGuardFs(context.Background(), n)
+	meta := t.TempDir()
+	g.cache.Store(&guardCache{probe: cacheprobe.New(meta), dataRoot: t.TempDir()})
+	e := &guardEnv{g: g, meta: meta}
+	e.item(t, "a.txt", "fp-base", true)
+	var snapAtVFS string
+	g.Features().ChangeNotify(context.Background(), func(p string, _ rclonefs.EntryType) {
+		snapAtVFS, _ = g.snaps.get(p) // the snapshot must exist before the VFS hears of it
+	}, make(chan time.Duration))
+	n.fn("a.txt", rclonefs.EntryObject)
+	if snapAtVFS != "fp-base" {
+		t.Errorf("snapshot when the VFS was told = %q, want fp-base", snapAtVFS)
+	}
 }

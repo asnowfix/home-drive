@@ -115,22 +115,25 @@ func TestGuardRealVFS_AfterRelist(t *testing.T) {
 		// wantLocal is what a.txt holds on Drive afterwards when the local
 		// side wins (the mutation carries the newest mtime).
 		wantLocal string
+		// keepsFP: rclone must not recompute the item's fingerprint on this
+		// mutation. If a future rclone does, the snapshot would be hiding it.
+		keepsFP bool
 	}{
 		{"touch", os.O_RDONLY, func(t *testing.T, n vfs.Node, _ vfs.Handle) {
 			if err := n.SetModTime(time.Now().Add(time.Minute)); err != nil {
 				t.Fatal(err)
 			}
-		}, localEdit},
+		}, localEdit, false},
 		{"write", os.O_RDWR, func(t *testing.T, _ vfs.Node, h vfs.Handle) {
 			if _, err := h.WriteAt([]byte("Z"), 0); err != nil {
 				t.Fatal(err)
 			}
-		}, "Zocal edit"},
+		}, "Zocal edit", true},
 		{"truncate", os.O_RDWR, func(t *testing.T, _ vfs.Node, h vfs.Handle) {
 			if err := h.Truncate(5); err != nil {
 				t.Fatal(err)
 			}
-		}, "local"},
+		}, "local", true},
 		{"write then touch", os.O_RDWR, func(t *testing.T, n vfs.Node, h vfs.Handle) {
 			if _, err := h.WriteAt([]byte("Z"), 0); err != nil {
 				t.Fatal(err)
@@ -138,12 +141,13 @@ func TestGuardRealVFS_AfterRelist(t *testing.T) {
 			if err := n.SetModTime(time.Now().Add(time.Minute)); err != nil {
 				t.Fatal(err)
 			}
-		}, "Zocal edit"},
+		}, "Zocal edit", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			buf := captureLog(t)
 			e := dirtyWithRemoteEdit(t, time.Now().Add(-time.Minute))
+			before := e.probe.Lookup("a.txt").Fingerprint
 			e.g.InjectChange("a.txt", rclonefs.EntryObject) // what a Drive poll does: the next listing is fresh
 			if _, err := e.v.ReadDir(""); err != nil {
 				t.Fatal(err)
@@ -165,6 +169,11 @@ func TestGuardRealVFS_AfterRelist(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.mutate(t, n, h)
+			if tt.keepsFP {
+				if got := e.probe.Lookup("a.txt").Fingerprint; got != before {
+					t.Errorf("fingerprint after re-open and %s = %q, want the base %q", tt.name, got, before)
+				}
+			}
 			_ = h.Close()
 			e.waitUploaded("a.txt")
 			if got, _ := e.remoteBody("a.txt.old.1"); got != remoteEdit {

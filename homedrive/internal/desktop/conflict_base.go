@@ -194,9 +194,19 @@ func (g *GuardFs) snapshotChanged(path string, typ rclonefs.EntryType) {
 	if _, ok := g.snaps.get(path); ok || !c.lookupMeta(path).Dirty {
 		return
 	}
-	if fp, source := g.baseOf(path, c); source != baseNone {
-		g.snaps.put(path, fp)
+	fp, source := g.baseOf(path, c)
+	if source == baseNone {
+		return
 	}
+	// An upload of this path has returned but rclone has not cleared Dirty
+	// yet (item._store runs after operations.Copy): the item's fingerprint is
+	// then still the old one while the transfer record holds the version just
+	// uploaded. That is not an edit that started from the old version; a
+	// snapshot would make the next edit conflict with our own upload.
+	if tfp, ok := g.transfers.get(path); ok && source == baseItem && tfp != fp {
+		return
+	}
+	g.snaps.put(path, fp)
 }
 
 // moved updates the tables after a successful Move from -> to.

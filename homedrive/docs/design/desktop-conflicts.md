@@ -228,7 +228,11 @@ Why each step exists (verified unless marked):
   object (from the Drive poll or `InjectChange`) it reads the item metadata of
   that path (one small file read; nothing for a directory notification or
   before the cache is attached), and if the item is `Dirty` and has no snapshot
-  yet, it saves the base of `baseOf` as the snapshot. The snapshot ends with the
+  yet, it saves the base of `baseOf` as the snapshot. It skips the path while an
+  upload has returned but rclone has not yet cleared `Dirty` (the item
+  fingerprint is still the old one and differs from the transfer record of the
+  upload just made); a snapshot then would turn the next edit into a false
+  conflict with homedrive's own upload. The snapshot ends with the
   upload, like the rename one, and shares its 1,024-entry bound. **Residual
   loss:** a re-list that is not preceded by a notification (the Drive poll is
   failing, or `--dir-cache-time` expires first), then re-open with I/O, then a
