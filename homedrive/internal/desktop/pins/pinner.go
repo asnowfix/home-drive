@@ -52,8 +52,10 @@ type queueItem struct{ path string }
 const (
 	// defaultRecentFor is how long a file read fully is not read again. rclone
 	// saves a file's ranges to its metadata only when it closes the cache
-	// item, which is --vfs-handle-caching (5 s) after the last handle
-	// closed, so until then the probe still sees the old ranges.
+	// item. homedrive sets --vfs-handle-caching to 0 (#288), so the item
+	// closes with the last handle and the probe sees the ranges at once;
+	// the 15 s stays as margin (a handle held open by another reader
+	// delays the close).
 	defaultRecentFor = 15 * time.Second
 	// maxRecent bounds the table; beyond it files are simply not recorded.
 	maxRecent = 4096

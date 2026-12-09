@@ -81,8 +81,11 @@ type realEnv struct {
 // FUSE. seed maps remote paths to contents (mtime one hour ago).
 func newRealEnv(t *testing.T, seed map[string]string) *realEnv {
 	t.Helper()
-	// 100 ms, not rclone's 5 s default: keeps the tests fast.
-	// TestGuardRealVFS_AtomicSaveProdTiming covers the production values (#288).
+	// 100 ms, not production's 0 (#288 removed the grace period): a short
+	// grace period lets these tests model rclone's late close of a read item,
+	// which letItemsClose waits out. TestGuardRealVFS_AtomicSaveProdTiming
+	// covers the production values; a reader holding P open across a save is
+	// #293, not covered.
 	return newRealEnvTimed(t, seed, 100*time.Millisecond, time.Second)
 }
 
@@ -259,10 +262,10 @@ func (e *realEnv) rename(from, to string) {
 	}
 }
 
-// letItemsClose waits out --vfs-handle-caching so the cache items of files
-// read so far are closed. An item closed after a rename over its path
-// writes its metadata and mtime onto the file renamed there (measured in
-// C5, desktop-conflicts.md 14), which the editors' atomic saves would hit
-// only if they save within the handle-caching window (5 s by default) of
-// reading the old file.
+// letItemsClose waits out the (test) --vfs-handle-caching so the cache items
+// of files read so far are closed before a save. An item closed after a
+// rename over its path writes its metadata and mtime onto the file renamed
+// there (desktop-conflicts.md 14). Production has no grace period (#288), so
+// only a reader still holding the file open can do that now (#293); these
+// tests keep the wait to test the guard rather than that rclone race.
 func (e *realEnv) letItemsClose() { time.Sleep(4 * time.Duration(e.opt.HandleCaching)) }
