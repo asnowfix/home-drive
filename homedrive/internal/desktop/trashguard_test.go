@@ -262,3 +262,38 @@ func TestTrashGuard_OnRealVFS(t *testing.T) {
 		t.Errorf("Stat(.Trash-1004) = %v, want ENOENT", err)
 	}
 }
+
+// A refused Put is what the write-back reports for a file created at a trash
+// name: it must reach the IssueTable, or the user never sees why the file
+// stays dirty.
+func TestTrashGuard_PutRecordsIssue(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"root trash name", ".Trash-1004", true},
+		{"below trash", ".Trash-1004/files/a.txt", true},
+		{"ordinary name", "notes.txt", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g, _ := newGuard(t)
+			_, err := g.Put(ctx, strings.NewReader("x"), srcInfo(tc.path, t0))
+			is, ok := g.issues.Lookup(tc.path)
+			if !tc.want {
+				if ok {
+					t.Errorf("an allowed Put left an issue: %+v (err %v)", is, err)
+				}
+				return
+			}
+			if !errors.Is(err, rclonefs.ErrorPermissionDenied) {
+				t.Fatalf("err = %v, want EPERM sentinel", err)
+			}
+			if !ok || is.Code != codeUploadFailed || is.Op != "upload" {
+				t.Errorf("issue = %+v, %v; want an upload_failed entry", is, ok)
+			}
+		})
+	}
+}

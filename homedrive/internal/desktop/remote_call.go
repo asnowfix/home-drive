@@ -41,8 +41,7 @@ type remoteOptions struct {
 }
 
 // remoteCaller is the core of boundedFs (design section 5.2): it bounds one
-// remote call, abandons it at the deadline and keeps the breaker informed. It
-// is not wired into GuardFs yet.
+// remote call, abandons it at the deadline and keeps the breaker informed.
 type remoteCaller struct {
 	clock  remoteClock
 	health *remoteHealth

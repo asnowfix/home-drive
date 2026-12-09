@@ -451,7 +451,8 @@ connectivity probe and no queueing of metadata operations:
   listing gets it to the first page and between pages, so a large folder is
   not cut while pages keep arriving; a download gets it until the first byte;
   an upload has no total deadline (nobody waits on it: the write-back queue
-  uploads it) and fails at once if Drive is unreachable. A download that stalls
+  uploads it) and, while Drive is unreachable, fails at once except for one lookup
+  probe per 5 s. A download that stalls
   after its first byte takes about 30 s (`idle_timeout`) plus 55 s (rclone's
   downloader retry) to fail *(inferred from rclone's code, not measured)*.
   **`EIO` on a mutation (mkdir, rename, delete) does not prove it was not
@@ -601,8 +602,13 @@ journal in `internal/store`, and the "no base" mtime rule.
   mode already excludes. A folder of that name that already exists on Drive is
   hidden, never deleted. `mkdir` and a folder rename get the `EPERM` at once; a
   *file* created at such a name succeeds in the VFS and fails when the
-  write-back uploads it (recorded as an upload issue), because the VFS calls
-  the remote only then. GLib is expected to fall back to "Delete permanently",
+  write-back uploads it, because the VFS calls the remote only then. The
+  refusal is recorded as an upload issue (`upload_failed`, so the user sees a
+  reason), at the cost of one table entry and one feed record per write-back
+  retry (at most about 12 an hour). The file stays dirty, so every unmount
+  waits the full `flush_timeout` (30 s) for it and logs "uploads still
+  pending". GNOME's own trash flow uses `mkdir`, which is refused at once; this
+  needs a deliberate `touch`. GLib is expected to fall back to "Delete permanently",
   whose effect is the Drive trash; what GNOME Files shows is not yet checked by
   hand (D3 checklist).
 - **Mass-deletion guard (#156).** It guards bisync, which desktop mode does not

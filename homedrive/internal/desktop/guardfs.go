@@ -155,6 +155,9 @@ func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object
 // into an update of the file already at the path.
 func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) (rclonefs.Object, error) {
 	if inRootTrash(src.Remote()) {
+		// Recorded so the user sees a reason: the VFS only calls Put when the
+		// write-back uploads the file, and it retries a refused one forever.
+		g.recordUpload(ctx, src.Remote(), errTrashRefused)
 		return nil, errTrashRefused
 	}
 	o, err := g.upload(ctx, nil, in, src, options...)

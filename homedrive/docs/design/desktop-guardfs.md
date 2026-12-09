@@ -503,7 +503,8 @@ three, and only `homedrive mount` runs it, so NAS mode keeps rclone's defaults. 
   remote `Move` or `Remove` and `GuardFs.forget` never runs. The entry stays until LRU
   eviction (1,000 paths). Effect: a new file created later at that old path shows the
   stale `upload_failed` (with the old `since`) until its own upload succeeds, which
-  clears it. A folder rename or purge clears such entries (`ClearPrefix`); a single file
+  clears it; on its first attempt the snapshot's `upload_retrying` takes that stale `since`
+  and `message`. A folder rename or purge clears such entries (`ClearPrefix`); a single file
   does not. Accepted because the cost is one 256 B entry and a wrong badge on a path the
   user reused; clearing it would need a hook in the VFS, which has none.
 - **An LRU eviction emits no feed record.** `Record` drops the oldest entry when the table
@@ -603,7 +604,11 @@ where the VFS calls the remote at once:
 It is **not** synchronous for files. `touch <mount>/.Trash-<uid>` succeeds: the VFS creates
 the file in its cache and calls `Put` only when the write-back uploads it. There
 `GuardFs.Put` returns `errTrashRefused`, which `recordUpload` records as an `upload_failed`
-issue; the item stays dirty in the cache and the write-back keeps retrying. Moving an
+issue (the refusal is recorded before `Put` returns, #296); the item stays dirty in the
+cache and the write-back keeps retrying. Each retry costs one `Record` and one feed record
+(at most about 12 an hour), and every unmount waits the full `flush_timeout` (30 s) for the
+dirty item and logs "uploads still pending". GNOME's own trash flow uses `mkdir`, which
+is refused at once, so this needs a deliberate `touch`. Moving an
 already-uploaded file to such a name reaches `Move` at once only when no writer holds it
 open *(read in `vfs/file.go`; not run)*. GLib does not create a trash folder as a file, so
 the guard works for it, but no document may promise `EPERM` for file creation. Nothing
