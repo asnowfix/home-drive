@@ -38,6 +38,9 @@ type GuardFs struct {
 	// Resolution (desktop-conflicts.md 6.5-6.8): event and audit sinks, and
 	// the .old.<N> names reserved by resolutions in flight.
 	conf conflictState
+
+	// issues is the last failed transfer per path (desktop-guardfs.md 5.7).
+	issues *IssueTable
 }
 
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
@@ -67,6 +70,7 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *G
 		g.health = b.c.health
 		remote = b
 	}
+	g.issues = newIssueTable(nil, func(p string) { g.emitRemoved(p, feed.KindItem) })
 	g.remote = remote
 	g.features = guardFeatures(ctx, g, remote)
 	return g
@@ -150,7 +154,9 @@ func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo
 	if inRootTrash(src.Remote()) {
 		return nil, errTrashRefused
 	}
-	return g.upload(ctx, nil, in, src, options...)
+	o, err := g.upload(ctx, nil, in, src, options...)
+	g.recordUpload(ctx, src.Remote(), err)
+	return o, err
 }
 
 // Mkdir implements fs.Fs.

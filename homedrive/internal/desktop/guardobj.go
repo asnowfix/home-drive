@@ -102,6 +102,7 @@ func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
 func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) (io.ReadCloser, error) {
 	v := o.view()
 	rc, err := v.Open(ctx, options...)
+	o.g.recordOpen(ctx, v.Remote(), err)
 	if err == nil {
 		o.g.recordTransfer(ctx, v.Remote(), v) // the version the cache now holds
 	}
@@ -113,6 +114,7 @@ func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) 
 // mismatch, removes this object itself). No lock is held across the upload.
 func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) error {
 	_, err := o.g.upload(ctx, o, in, src, options...)
+	o.g.recordUpload(ctx, src.Remote(), err)
 	return err
 }
 

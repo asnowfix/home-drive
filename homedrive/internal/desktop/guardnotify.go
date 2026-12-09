@@ -67,6 +67,7 @@ type guardContributor struct{ g *GuardFs }
 
 // Features lists remote_changes once the feed is wired, and drive_reachable
 // when the remote calls are bounded (the breaker then tracks reachability).
+// transfer_errors comes from the status handler, which serves the table.
 func (c guardContributor) Features() []string {
 	var f []string
 	if c.g.relay.feed.Load() != nil {
