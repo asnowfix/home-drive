@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,46 @@ func TestIssueTable_RecordClear(t *testing.T) {
 	}
 	if want := "a a a a"; strings.Join(edits, " ") != want { // 3 records, 1 effective Clear
 		t.Errorf("edits = %v, want %q", edits, want)
+	}
+}
+
+func TestIssueTable_ClearPrefix(t *testing.T) {
+	tests := []struct {
+		name   string
+		dir    string
+		kept   []string
+		edited []string
+	}{
+		{"folder and everything below", "d", []string{"dd/z", "other"}, []string{"d", "d/sub/y", "d/x"}},
+		{"nested folder only", "d/sub", []string{"d", "d/x", "dd/z", "other"}, []string{"d/sub/y"}},
+		{"a name sharing the prefix is kept", "dd", []string{"d", "d/x", "d/sub/y", "other"}, []string{"dd/z"}},
+		{"no such folder", "nope", []string{"d", "d/x", "d/sub/y", "dd/z", "other"}, nil},
+		{"a file path is itself cleared", "other", []string{"d", "d/x", "d/sub/y", "dd/z"}, []string{"other"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var edits []string
+			tab := newIssueTable(nil, func(p string) { edits = append(edits, p) })
+			all := []string{"d", "d/x", "d/sub/y", "dd/z", "other"}
+			for _, p := range all {
+				tab.Record(p, codeUploadFailed, "upload", errors.New("e"))
+			}
+			edits = nil
+			tab.ClearPrefix(tc.dir)
+			for _, p := range all {
+				_, ok := tab.Lookup(p)
+				if want := slices.Contains(tc.kept, p); ok != want {
+					t.Errorf("Lookup(%q) = %v, want %v", p, ok, want)
+				}
+			}
+			slices.Sort(edits)
+			if !slices.Equal(edits, tc.edited) {
+				t.Errorf("edited = %v, want %v", edits, tc.edited)
+			}
+			if tab.order.Len() != len(tc.kept) || len(tab.byKey) != len(tc.kept) {
+				t.Errorf("list %d, map %d entries, want %d", tab.order.Len(), len(tab.byKey), len(tc.kept))
+			}
+		})
 	}
 }
 

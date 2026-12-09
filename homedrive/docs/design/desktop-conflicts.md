@@ -385,6 +385,11 @@ would write into the renamed or trashed file.
 - Local newer, update after the copy fails: retry reuses the copy (6.6).
 - Remote newer, upload of the copy fails: retry recomputes; a completed copy is
   reused.
+- **Abandoned Copy (D2).** If the server-side `Copy` of `keepRemoteAside` times out under
+  D2's bounds, the call is abandoned but can still land on Drive after the reservation of
+  `.old.<N>` is released; the retry recovers (`planOld` reuses an identical copy, and
+  Drive's `Copy` replaces an object already at the destination), and only a narrow race
+  can leave two objects with that name (#292 item 3).
 - `pathMeta` unknown: retryable error. Metadata unreadable: next base source, WARN.
 - **Residual (minor m3).** A remote change between `NewObject(P)` and the update
   is overwritten, as in NAS mode; Drive's revision history keeps it. Also the

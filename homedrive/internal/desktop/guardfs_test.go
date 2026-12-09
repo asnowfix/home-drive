@@ -521,6 +521,45 @@ func TestGuard_DirMove_ForgetsPrefix(t *testing.T) {
 	}
 }
 
+// A folder that moved away or was purged takes its recorded failures with it
+// (#292 item 5), and the fingerprint tables with it.
+func TestGuard_FolderGone_ClearsIssues(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		gone func(g *GuardFs) error
+	}{
+		{"DirMove", func(g *GuardFs) error { return g.Features().DirMove(ctx, g, "d", "e") }},
+		{"Purge", func(g *GuardFs) error { return g.Purge(ctx, "d") }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newGuardEnv(t)
+			e.f.seed("d/x", "x", t0)
+			keys := []string{"d/x", "d/sub/y", "dd/z"}
+			for _, k := range keys {
+				e.g.issues.Record(k, codeUploadFailed, "upload", errors.New("boom"))
+				e.g.snaps.put(k, "fp")
+				e.g.transfers.put(k, "fp")
+			}
+			if err := tc.gone(e.g); err != nil {
+				t.Fatal(err)
+			}
+			for k, gone := range map[string]bool{"d/x": true, "d/sub/y": true, "dd/z": false} {
+				if _, ok := e.g.issues.Lookup(k); ok == gone {
+					t.Errorf("issue of %q present = %v, want %v", k, ok, !gone)
+				}
+				if _, ok := e.g.transfers.get(k); ok == gone {
+					t.Errorf("transfer of %q present = %v, want %v", k, ok, !gone)
+				}
+				if _, ok := e.g.snaps.get(k); ok == gone {
+					t.Errorf("snapshot of %q present = %v, want %v", k, ok, !gone)
+				}
+			}
+		})
+	}
+}
+
 func TestGuard_Unencodable_NoRetryNoWarn(t *testing.T) {
 	probeRetryDelay = time.Hour // a retry would hang the test
 	t.Cleanup(func() { probeRetryDelay = 10 * time.Millisecond })

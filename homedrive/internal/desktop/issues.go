@@ -101,6 +101,25 @@ func (t *IssueTable) Clear(path string) {
 	}
 }
 
+// ClearPrefix forgets dir and every path below it (dir + "/"): the folder was
+// moved away or purged, so its entries describe paths that no longer exist.
+// onEdit is told of each entry removed.
+func (t *IssueTable) ClearPrefix(dir string) {
+	var gone []string
+	t.mu.Lock()
+	for k, el := range t.byKey {
+		if k == dir || strings.HasPrefix(k, dir+"/") {
+			delete(t.byKey, k)
+			t.order.Remove(el)
+			gone = append(gone, k)
+		}
+	}
+	t.mu.Unlock()
+	for _, k := range gone {
+		t.edited(k)
+	}
+}
+
 // Lookup returns the issue of path. It does not change the LRU order.
 func (t *IssueTable) Lookup(path string) (Issue, bool) {
 	t.mu.Lock()

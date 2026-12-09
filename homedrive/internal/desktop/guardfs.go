@@ -17,11 +17,14 @@ import (
 // vfscache Item._store through operations.Copy on the fs.Fs given to vfs.New,
 // so wrapping that fs.Fs is the only place an upload can be seen.
 //
-// This is the skeleton: every method forwards to g.remote and wraps the
-// objects it returns. Conflict logic, deadlines and the change-feed tee are
-// added later (#246, #247, D2). Every remote call goes through g.remote,
-// never through a captured inner object's Fs, so a later decorator on
-// g.remote is inherited by all of them.
+// Most methods forward to g.remote and wrap the objects it returns. What
+// GuardFs adds: the conflict check on Put and guardObject.Update
+// (conflict_guard.go), the IssueTable record of failed transfers, feed records
+// for deletions and remote changes (guardnotify.go), and the hiding and
+// refusal of root trash folders (trashguard.go). With withBounds, g.remote is
+// a boundedFs, which gives every remote call a deadline and the breaker.
+// Every remote call goes through g.remote, never through a captured inner
+// object's Fs, so the decorator is inherited by all of them.
 type GuardFs struct {
 	remote   rclonefs.Fs
 	features *rclonefs.Features
@@ -227,6 +230,7 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	if err == nil {
 		g.snaps.delPrefix(srcRemote)
 		g.transfers.delPrefix(srcRemote)
+		g.issues.ClearPrefix(srcRemote)
 	}
 	return err
 }
@@ -239,6 +243,9 @@ func (g *GuardFs) Purge(ctx context.Context, dir string) error {
 	}
 	err := do.Purge(ctx, dir)
 	if err == nil {
+		g.snaps.delPrefix(dir)
+		g.transfers.delPrefix(dir)
+		g.issues.ClearPrefix(dir)
 		g.emitRemoved(dir, feed.KindSubtree)
 	}
 	return err

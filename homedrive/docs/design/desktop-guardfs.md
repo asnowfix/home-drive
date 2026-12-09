@@ -11,6 +11,14 @@ ID, identical-copy reuse, no change-feed setter in D4, `PutUnchecked` on `g.remo
 cleanup of late `Open` results, the rename-destination hazard, a throttling rule for the
 breaker, and the reviewer's principal decisions (section 12).
 
+**Status (2026-12-09, issue #263).** D2 is built: children C1 to C8 are merged into
+`campaign/252-desktop-guardfs` (#267, #265, #279, #283, #284, #295, #270, #269). The
+reasoning below is the design's. Where the merged code differs from it, or says more, a
+paragraph starting **As built** gives the code's behaviour, checked against
+`remote_*.go`, `guardfs.go`, `guardreach.go`, `issues.go`, `trashguard.go` and
+`mounter_rclone.go` at 11f398c. Measurement M1 (real Drive) has not been run; section 10
+lists what was measured instead.
+
 There is no `docs/architecture/ARCHITECTURE.md`. The architecture references are
 `homedrive/PLAN.md`, `desktop-mode.md` and the two design documents above. This document
 restates what it needs from them.
@@ -294,7 +302,7 @@ allow-list). Rules apply in order, and the first match wins:
 | 3 | `errors.Is(err, ErrRemoteTimeout)` (our own deadline) | unreachable, unless rule M3 below |
 | 4 | `errors.As` a `*net.OpError` or a `*net.DNSError` | unreachable |
 | 5 | `errors.As` a `net.Error` **with `Timeout() == true`** (dial, TLS handshake and response-header timeouts) | unreachable |
-| 6 | `errors.Is` one of `ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `ECONNRESET`, `ETIMEDOUT` | unreachable |
+| 6 | `errors.Is` one of `ECONNREFUSED`, `ENETUNREACH`, `EHOSTUNREACH`, `ECONNRESET`, `ETIMEDOUT`; or `io.EOF` / `io.ErrUnexpectedEOF` inside a `*url.Error` (a connection dropped mid-request) | unreachable |
 | 7 | anything else, including Google API errors with an HTTP status | reachable (Drive or a local layer answered) |
 
 Two shapes would be misread by a plain `errors.As(err, &net.Error)`, so the test table
@@ -307,6 +315,10 @@ includes both:
   error with `%s` (line 313, verified), so the chain is lost. It arrives as a `*url.Error`
   around a plain error, has no `Timeout()`, and falls to rule 7. A revoked token
   therefore reads as reachable and gives `EIO`; it is not reported as "offline".
+
+As built, the http2 "client connection lost" error, which is a plain string error, is not
+recognised and reads as reachable (a known gap in `classify`'s doc comment; M1 would show
+whether it occurs).
 
 *Inferred:* a network failure during an OAuth refresh keeps its chain
 (`"couldn't fetch token: %w"`, line 377), so rule 4 matches it. M1 checks this.
@@ -355,14 +367,24 @@ nothing is sent. Section 9 names this as a bend of the "no connectivity probe" r
 
 - It updates `last_ok` on any reachable-class result and `last_error` on any
   unreachable-class one.
-- `boundedFs` implements `control.MountContributor`. `Features()` returns
-  `drive_reachable`. `ContributeMount` fills `doc.Drive` (`control/mountdoc.go`
-  `DriveDoc`, verified): `reachable` stays `null` until the first remote call
-  completes, and `last_ok` and `last_error` are RFC 3339 UTC times (section 13, Q1).
-- On every change of state it emits `feed.Emit("", feed.KindMount)` (verified:
+- `GuardFs` (not `boundedFs`) is the `control.MountContributor` (`guardreach.go`,
+  `guardnotify.go`; `GuardFs.Contributor()`). `Features()` returns `drive_reachable` when
+  the remote calls are bounded. `ContributeMount` fills `doc.Drive` (`control/mountdoc.go`
+  `DriveDoc`): `reachable` stays `null` until the first remote call completes, and
+  `last_ok` and `last_error` are RFC 3339 UTC times, `null` until they happen (section
+  13, Q1). Without `withBounds` the block stays all `null`.
+- On every change of state, and on the first result (unknown to known), it emits
+  `feed.Emit("", feed.KindMount)` (verified:
   `feed.Emit` is nil-safe and non-blocking, `feed/feed.go` lines 94-117), and logs one
   slog line at INFO (`op=drive_reachable`, `reachable`, `cause`). It does not log per
   failed call, so a 6 h outage does not flood the journal.
+- **As built: fixed values.** The probe interval is the constant
+  `DefaultProbeInterval` (5 s); `desktop.yaml` has no key for it. The abandoned-call cap
+  (16) also counts against a closed breaker: at the cap a call fails with
+  `ErrDriveUnreachable` without starting a goroutine. With `remote.call_timeout: 0` no
+  call has a deadline, but the breaker still runs: it opens only on a network-class error
+  (rules 4 to 6; there is no `ErrRemoteTimeout`), and the probe slot is held for one probe interval
+  instead of `call_timeout`.
 - **Staleness.** With an idle mount, `reachable` reflects the last call, which may be
   old; `last_ok` and `last_error` let a client see that. If D5's quota refresh calls
   `About` through `GuardFs`, it keeps the value fresh at no extra cost *(inferred)*.
@@ -408,6 +430,8 @@ call of an outage.
   after 2 × `call_timeout`. The set is capped at 64 entries, oldest dropped.
 - Cost: a map and a mutex, no extra Drive call.
 
+As built (`remote_unknowndest.go`): the check is in `boundedFs.Move` and `boundedFs.Copy`
+only; `DirMove` has none. With `call_timeout: 0` the expiry is 2 × the default (10 s).
 The alternative, a fresh `NewObject` before every `Move`, is in section 12. An
 integration test covers the case (section 10).
 
@@ -422,15 +446,19 @@ desktop mode only. D2 adds, through `fs.GetConfig(ctx)` after `GlobalOptionsInit
 | `Timeout` (response headers, and a read or write stall on a connection) | 5 min | `remote.idle_timeout` (30 s) | the only bound on a stalled download or upload stream (G3) |
 | `LowLevelRetries` | 10 | 3 | keeps retries on Google rate limits (`rateLimitExceeded`, 5xx) but caps an upload try at 9 attempts instead of 100 |
 
-D1 today runs with rclone's defaults, so its hang would be longer than the trial's
-*(inferred)*. These values can land first (child C1), independently of the wrapper.
+As built (#267, `applyNetworkOptions` in `mounter_rclone.go`): `prepareRclone` sets all
+three, and only `homedrive mount` runs it, so NAS mode keeps rclone's defaults. A
+`remote.idle_timeout` of 0 selects the 30 s default.
 
 ### 5.7 The Q13 additions in `GuardFs`
 
 **`IssueTable`** (new file `issues.go` in `internal/desktop`):
 
-- API: `Record(path, code, op string, err error)`, `Clear(path)` and
-  `Lookup(path) (Issue, bool)`. `Issue` holds `{Code, Op, Since, Tries, Message}`.
+- API: `Record(path, code, op string, err error)`, `Clear(path)`,
+  `ClearPrefix(dir)` and `Lookup(path) (Issue, bool)`. `Issue` holds
+  `{Code, Op, Since, Tries, Message}`. `ClearPrefix` drops `dir` and everything below it
+  (`dir + "/"`, so `dd` is not touched by `d`) and calls the edit hook once per entry
+  removed.
 - Storage: an LRU of 1,000 paths (`container/list` plus a map, mutex-guarded); the oldest
   entry is dropped. `Since` is the first failure of the current streak, `Tries` counts
   consecutive failures.
@@ -442,17 +470,50 @@ D1 today runs with rclone's defaults, so its hang would be longer than the trial
   and `guardObject.Open`:
   - a failed upload records `upload_failed` (op `upload`), a successful one clears;
   - a failed `Open` records `download_failed` (op `download`), a successful one clears;
-  - a successful `Move` or `Remove` clears the source path.
+  - a successful `Move` or `Remove` clears the source path (`GuardFs.forget`);
+  - a successful `DirMove` clears the source folder and everything below it, and a
+    successful `Purge` the purged folder (`ClearPrefix`, next to the fingerprint tables'
+    `delPrefix`; #292 item 5). `Rmdir` clears nothing: it only removes an empty folder.
 - **Not recorded** (principal decision): an `Open` refused at once with
   `ErrDriveUnreachable`, and a caller cancellation (classifier rule 2). During an
   outage, every uncached access would otherwise create an entry and a feed record.
   `drive.reachable` already says why.
 - Exposed in `POST /v1/status` through a new optional `status.IssueSource` (one method,
-  `Issue(path) (status.Issue, bool)`). Merge rule in `memItem`: when the queue snapshot
-  says `upload_retrying`, the code stays `upload_retrying` with the snapshot's `tries`,
-  and `since` and `message` come from the table. Otherwise the table's entry is shown
-  as is. The source reports feature token `transfer_errors`.
-- Each `Record` or `Clear` that changes the table emits `feed.Emit(path, KindItem)`.
+  `Issue(path) (status.Issue, bool)`). The source reports feature token
+  `transfer_errors`. **Merge rule, as built** (`mergeIssue` in `status/status.go`, #292
+  item 6). `upload_retrying` comes from the queue snapshot (an attempt has started and
+  none is running); `tries` always comes from the snapshot.
+  - The snapshot says `upload_retrying` and the table holds `upload_failed`: the code
+    stays `upload_retrying`; `since` and `message` come from the table.
+  - The snapshot says an upload is in flight and the table holds `upload_failed`
+    (a retry running after a failure): the item shows `upload_retrying`, with `since`
+    and `message` from the table. It does not flip to `upload_failed` until the item
+    leaves the queue.
+  - The table holds anything else (`download_failed`): never merged into an upload
+    issue. With a queued retry, the item shows `upload_retrying` with no `since` or
+    `message`; with no retry waiting, the table's entry is shown as is.
+  - No upload issue in the snapshot: the table's entry is shown as is.
+- Each `Record` or `Clear` that changes the table emits `feed.Emit(path, KindItem)`
+  (`ClearPrefix`: one per entry removed).
+
+**Accepted limits of the table** (from the review of #295, #260; none is fixed):
+
+- **A dirty file that is renamed or deleted before its first upload keeps its
+  `upload_failed` entry.** The VFS has no remote object for such a file, so it makes no
+  remote `Move` or `Remove` and `GuardFs.forget` never runs. The entry stays until LRU
+  eviction (1,000 paths). Effect: a new file created later at that old path shows the
+  stale `upload_failed` (with the old `since`) until its own upload succeeds, which
+  clears it. A folder rename or purge clears such entries (`ClearPrefix`); a single file
+  does not. Accepted because the cost is one 256 B entry and a wrong badge on a path the
+  user reused; clearing it would need a hook in the VFS, which has none.
+- **An LRU eviction emits no feed record.** `Record` drops the oldest entry when the table
+  is full and does not call the edit hook for it, so Nautilus keeps the old emblem until
+  it queries that path again. Accepted: it needs more than 1,000 failing paths at once.
+- **Privacy: error text can hold personal data.** `googleapi` error bodies can contain an
+  email address in permission errors. The message is cut at 256 B and stripped of URL
+  query strings, and it is served only on the control socket, which is `0600` in a `0700`
+  directory with a peer-UID check (`control/server.go`). The table adds no log line and
+  nothing goes to MQTT.
 
 **Feed and pin setters (D2 adds them).** D4 has no change-feed setter (its principal
 decision P2: no feed records for conflict copies). D2 adds
@@ -516,7 +577,8 @@ outside Drive's own trash, and visible to every other client.
    - if `x-gvfs-notrash` works, add it to `mountOptions` (one line plus a test);
    - otherwise `GuardFs` hides `.Trash` and `.Trash-<digits>` in root listings, answers
      not-found for them, and refuses `Mkdir`, `Put`, `Move` and `DirMove` to those root
-     names with `fs.ErrorPermissionDenied`, which mount2 maps to `EPERM`. These are the
+     names with `fs.ErrorPermissionDenied`, which mount2 maps to `EPERM` (for a file `Put`,
+     only when the write-back runs it; see "As built" below). These are the
      names NAS mode already excludes (README.md line 294). GLib then cannot create its
      trash directory, and GNOME Files offers "Delete permanently", which goes to
      Drive's trash (`use_trash`) *(inferred; M2 re-run confirms)*.
@@ -529,6 +591,23 @@ root listings omit the names, lookups below them are not-found, and `Mkdir`, `Pu
 `Copy` and `DirMove` into them return `fs.ErrorPermissionDenied` (mount2 `translateError`:
 `fserrors.Cause`, then EPERM). Existing folders on Drive are hidden, never deleted. What GNOME
 Files shows is not established until a manual check.
+
+**As built, which refusals are synchronous.** The refusal reaches the caller at once only
+where the VFS calls the remote at once:
+
+- `mkdir` of a root trash name: `Dir.Mkdir` calls `Fs.Mkdir`, so the caller gets `EPERM`
+  (`TestTrashGuard_OnRealVFS`);
+- renaming a folder to such a name: `Dir.Rename` calls `operations.DirMove`
+  *(read in rclone v1.76.0 `vfs/dir.go`; not run)*.
+
+It is **not** synchronous for files. `touch <mount>/.Trash-<uid>` succeeds: the VFS creates
+the file in its cache and calls `Put` only when the write-back uploads it. There
+`GuardFs.Put` returns `errTrashRefused`, which `recordUpload` records as an `upload_failed`
+issue; the item stays dirty in the cache and the write-back keeps retrying. Moving an
+already-uploaded file to such a name reaches `Move` at once only when no writer holds it
+open *(read in `vfs/file.go`; not run)*. GLib does not create a trash folder as a file, so
+the guard works for it, but no document may promise `EPERM` for file creation. Nothing
+creates a file at such a name on Drive.
 
 ## 6. Alternatives considered
 
@@ -721,6 +800,33 @@ hang switch:
   of section 4.2, the recovery bound of 5.3 and the OAuth error chain.
 - **M2**: the trash measurement of section 5.8 (child C0).
 
+**Results (2026-12-09, #263).**
+
+- **M1 was not run.** It needs real Drive, a dead-proxy setup and an expired token, and
+  is on the maintainer's checklist. The split of the trial's 150-543 s between pacer
+  sleeps and token refreshes (4.2), the recovery bound with dropped packets (5.3) and the
+  OAuth error chain stay *not established*.
+- **What C4 measured instead** (#258, PR #283; `TestRcloneVFS_*` in
+  `remote_rclone_test.go`): rclone's real VFS (cache mode full) over `GuardFs` and
+  `boundedFs`, over a fake Drive whose calls hang, wall clock, `call_timeout` 300 ms. This
+  tests the wrapper, not Drive or the network. Re-run on 2026-12-09, one sample each:
+
+  | Operation under a dead remote | Time to error |
+  |---|---|
+  | uncached read | 303 ms |
+  | `ReadDir` of an unlisted folder | 300 ms |
+  | `Mkdir` | 301 ms |
+  | rename (destination lookup hangs) | 301 ms |
+  | delete | 301 ms |
+
+  The error is `ErrRemoteTimeout` or, once the breaker is open, `ErrDriveUnreachable`:
+  neither is `ENOENT`-class. A cached read and a listed folder keep answering during the
+  outage, and a dirty file written during it uploads after recovery. With the object
+  wrapper removed the outage test hangs (C4's mutation check). The bound is `call_timeout`
+  (5 s by default), not 300 ms; real timings depend on Drive and are M1's.
+- **Size:** C4 added 65,536 B (+0.26%) to the arm64 binary (#258). No other D2 child
+  reported a measured memory or CPU figure.
+
 **Review questions:**
 
 - Does any `GuardFs` method reach the Drive `Fs` other than through `g.remote`?
@@ -789,9 +895,14 @@ Open for the maintainer:
    retry queued uploads at once instead of after up to 5 min *(inferred to work)*. Add it
    as a child of D2, or a later issue?
 4. **Q4. `upload_failed` visibility.** The write-back never gives up, so a failing
-   upload is nearly always `upload_retrying` in the snapshot. With the merge rule of 5.7,
-   `upload_failed` alone shows only after the item left the queue without success. Is
-   that the intended reading of nautilus-extension.md section 6.7?
+   upload is nearly always `upload_retrying` in the snapshot. With the merge rule of 5.7
+   (as built, including the in-flight case), `upload_failed` alone shows only after the
+   item left the queue without success. Is that the intended reading of
+   nautilus-extension.md section 6.7?
+
+As built, Q1 is answered by the code (`last_error` is a time) and Q3 is not built: nothing
+calls `vfs/queue-set-expiry`, so queued uploads retry on the write-back's own backoff after
+Drive returns.
 
 Not established, and what settles it:
 
@@ -803,7 +914,7 @@ Not established, and what settles it:
 - How long Drive takes for a server-side copy of a large file (5.2): observed in #248's
   integration runs or M1.
 
-## 14. Edits for desktop-mode.md (to apply in C9, not in this PR)
+## 14. Edits for desktop-mode.md (applied in C9, #263; desktop-mode.md has the final wording)
 
 - **Section 8.1** (topology): under `desktop.GuardFs`, replace "short remote timeouts:
   EIO instead of minute-long hangs" with "via `boundedFs` (D2): per-call deadline,

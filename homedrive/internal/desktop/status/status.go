@@ -34,6 +34,7 @@ const (
 	featureCache  = "cache"
 	featureErrors = "transfer_errors"
 	issueRetry    = "upload_retrying"
+	issueFailed   = "upload_failed"
 )
 
 // PinSource is the pin store and pinner queue (pins.Service).
@@ -233,10 +234,12 @@ func (h *Handler) memItem(p string, snap *feed.Snapshot) Item {
 	if h.opt.Pins != nil {
 		it.fillPin(h.opt.Pins.PinState(p))
 	}
+	var tr feed.Transfer
 	if snap != nil {
-		it.fillUpload(snap.TransferOf(p))
+		tr = snap.TransferOf(p)
+		it.fillUpload(tr)
 	}
-	it.mergeIssue(h.opt.Issues, p)
+	it.mergeIssue(h.opt.Issues, p, tr)
 	if it.Transfer == nil && h.opt.Pins != nil && h.opt.Pins.Queued(p) {
 		s := "download_queued"
 		it.Transfer = &s
@@ -244,10 +247,13 @@ func (h *Handler) memItem(p string, snap *feed.Snapshot) Item {
 	return it
 }
 
-// mergeIssue adds the table's entry for p (design 5.7). While the queue
-// snapshot says upload_retrying, that code and its tries stay, and since and
-// message come from the table; otherwise the entry is shown as is.
-func (it *Item) mergeIssue(src IssueSource, p string) {
+// mergeIssue adds the table's entry for p (design 5.7). An upload_failed entry
+// lends its since and message to upload_retrying, and turns an in-flight
+// upload into upload_retrying (the table still holds the failure of the
+// attempt before): the code and tries stay the queue's. An entry of any other
+// code (download_failed) is never merged into an upload issue. An entry that
+// meets no upload issue is shown as is.
+func (it *Item) mergeIssue(src IssueSource, p string, tr feed.Transfer) {
 	if src == nil {
 		return
 	}
@@ -255,11 +261,17 @@ func (it *Item) mergeIssue(src IssueSource, p string) {
 	if !ok {
 		return
 	}
-	if it.Issue == nil {
+	switch {
+	case it.Issue != nil: // upload_retrying from the snapshot
+		if e.Code == issueFailed {
+			it.Issue.Since, it.Issue.Message = e.Since, e.Message
+		}
+	case e.Code == issueFailed && tr.State == feed.TransferUploading:
+		e.Code, e.Tries = issueRetry, tr.Tries
 		it.Issue = &e
-		return
+	default:
+		it.Issue = &e
 	}
-	it.Issue.Since, it.Issue.Message = e.Since, e.Message
 }
 
 func (it *Item) fillPin(st pins.State) {
