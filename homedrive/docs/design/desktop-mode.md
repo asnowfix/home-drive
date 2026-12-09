@@ -216,12 +216,15 @@ and `go-fuse` is actively maintained. **Caveat:** the trial exercised `cmd/mount
 not `mount2`. Phase D1's first deliverable is the same measurement matrix on
 `mount2`, and falling back to `cmd/mount` costs one import line.
 
-**D1 finding (fuse3 3.18.2, Ubuntu 26.04):** `mount2` (go-fuse v2.11.0) cannot mount
-as a normal user on this host: go-fuse hands `fusermount3` a unixgram socketpair
-and fusermount3 answers `file descriptor 3 is not a socket, can't send fuse fd`
-(a SOCK_STREAM socketpair is accepted). The matrix on `mount2` therefore needs
-either a go-fuse fix or a fuse3 package that accepts the datagram socket; falling
-back to `cmd/mount` (bazil, one import line) is the alternative the design already names.
+**D1 finding (fuse3 3.18.2, Ubuntu 26.04), corrected:** `mount2` (go-fuse v2.11.0)
+first failed to mount with `file descriptor 3 is not a socket, can't send fuse fd`.
+This was first blamed on go-fuse and fuse3. It is not a go-fuse or fuse3 defect:
+Ubuntu's AppArmor user-namespace restriction (the enforcing `fusermount3` profile)
+denies the FUSE control socket when the **parent process is confined**, for example
+the snap-packaged `go` under `go test` or `go run`. An unconfined parent (a login
+shell, a desktop session, a systemd user unit) mounts fine, so `mount2` stays the
+choice. See #184 and `homedrive/docs/dev-environment.md`, "FUSE tests and the snap
+go command".
 
 ## 6. rclone allow-list (accepted with O1)
 
@@ -626,24 +629,24 @@ journal in `internal/store`, and the "no base" mtime rule.
 
 ### 9.1 systemd user unit bound to the graphical session (recommended)
 
-```ini
-[Unit]
-Description=homedrive desktop mode (Google Drive on demand)
-PartOf=graphical-session.target
-After=graphical-session.target
-Requisite=graphical-session.target
+Shipped as `homedrive/linux/homedrive-desktop.service` (D3.2, #275). The full
+text and the reason for each directive are in
+[desktop-session.md](desktop-session.md) 6.1 and 6.2; the user docs are
+[../desktop-mount.md](../desktop-mount.md). In short:
 
-[Service]
-Type=notify            # mountlib can notify readiness after the mount is live
-ExecStart=%h/.local/bin/homedrive mount
-ExecStop=             # none: SIGTERM triggers flush then unmount (9.3)
-TimeoutStopSec=45
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=graphical-session.target
-```
+- `PartOf=`, `After=` and `Requisite=graphical-session.target`;
+  `WantedBy=graphical-session.target`.
+- `Type=notify`: homedrive itself sends `READY=1` once the mount and the control
+  socket are up (`internal/desktop/notify.go`), not mountlib.
+- `ExecStart=/usr/bin/homedrive mount`, the path of the `.deb`. A checkout
+  install overrides it with a drop-in. No `ExecStop=`.
+- `TimeoutStopSec=45`, `Restart=on-failure`, `RestartSec=10` rising to 120 s
+  (`RestartSteps=4`, `RestartMaxDelaySec=120`), `StartLimitIntervalSec=0`.
+- **No hardening directives.** `fusermount3` is setuid and `NoNewPrivileges=`
+  breaks it; in a user manager several other options imply it.
+- **Packaging:** the `homedrive` `.deb` installs the unit disabled in
+  `/usr/lib/systemd/user/` (not a conffile) and `Recommends: fuse3`.
+  `postinst.sh` does not touch user managers.
 
 - `WantedBy=graphical-session.target` starts it when GNOME brings the session up;
   `PartOf=` stops it when the session target stops at logout.
@@ -666,18 +669,35 @@ mount`. On this host systemd's `systemd-xdg-autostart-generator` turns it into a
 do not start `graphical-session.target`, but gives no `Restart=`, no
 `TimeoutStopSec`, and less control over stop ordering at logout.
 **Recommend the systemd unit; ship the `.desktop` file only as a documented
-fallback** for desktops without `graphical-session.target`.
+fallback** for desktops without `graphical-session.target`. The entry carries
+`X-GNOME-HiddenUnderSystemd=true`, which makes the generator and a
+systemd-managed gnome-session skip it, so file and unit cannot start two agents
+(from the generator's man page; untested, checklist item I3). Limits: no
+restart, no stop timeout, and the logout signal depends on the desktop: a
+SIGHUP would kill the agent without a flush, because only SIGTERM and SIGINT are
+handled (not established). The entry is in [../desktop-mount.md](../desktop-mount.md).
 
 ### 9.3 Logout, suspend, resume
 
-- **Logout:** SIGTERM. The process stops accepting new opens, waits for
-  in-progress uploads and for dirty items to upload for up to ~30 s (inside
-  `TimeoutStopSec=45`), then unmounts (**checked against rclone v1.76.0 in D1:** rclone does not do this wait for us: `MountPoint.Wait` unmounts, then `VFS.Shutdown` cancels the cache, and nothing under `cmd/` calls `VFS.WaitForWriters`, so homedrive calls it itself, bounded, before `Unmount`). If the mount is busy (`EBUSY`, a file still
-  open), it falls back to a **lazy unmount** (`fusermount3 -u -z`). Dirty items not
-  uploaded by then **stay in the cache** and rclone re-queues them at the next
-  start (verified: the cache survived unmount/remount in the trial; that dirty
-  items re-upload after a restart is rclone's documented behaviour, **not
-  measured here**, and Phase D1 must measure it).
+- **Logout:** SIGTERM. In order: the control socket closes (pinner up to 2 s,
+  control server up to 2 s); `STOPPING=1` is sent; `VFS.WaitForWriters` waits for
+  in-progress uploads and dirty items for up to `shutdown.flush_timeout`
+  (default 30 s) plus a 1 s guard; then the unmount (about 1 s). rclone does not
+  do the wait for us (checked against v1.76.0 in D1: `MountPoint.Wait` unmounts,
+  then `VFS.Shutdown` cancels the cache), so homedrive calls it itself. On
+  `EBUSY` (a file still open) it falls back to a **lazy unmount**
+  (`fusermount3 -u -z`, about 1 s) and waits up to 5 s for the FUSE loop. The
+  worst case is about 41 s, inside `TimeoutStopSec=45`; if you raise
+  `flush_timeout`, raise `TimeoutStopSec` to at least `flush_timeout` + 15 s.
+  **A file held open always takes the worst path**, because rclone counts an
+  open item as in use: expect 35 to 41 s, and an "uploads still pending" log
+  line even when nothing is dirty. Dirty items not uploaded by then **stay in
+  the cache** and rclone re-queues them at the next start.
+- **After a crash or SIGKILL** the kernel keeps a dead FUSE mount, and the
+  start-up checks refuse it. D3.1 (#274) recovers it at start-up: when the mount
+  point answers `ENOTCONN` and `/proc/self/mountinfo` shows type `fuse.rclone`, it
+  runs `fusermount3 -u -z` and checks again. Until it lands, run that command by
+  hand.
 - **Open files at logout:** GNOME stops applications before
   `graphical-session.target` stops, so normally no handle remains. A process that
   still holds a file gets `ENOTCONN` on its next I/O after the lazy unmount; its
@@ -687,9 +707,12 @@ fallback** for desktops without `graphical-session.target`.
   request can make freezing fail if the FUSE daemon is frozen first. Whether
   systemd 259's user-session freezing interacts badly with a FUSE daemon in the
   same user session is **not established** (no suspend was tried during this
-  study). Mitigation if it does: a `systemd-inhibit --what=sleep --mode=delay`
-  lock taken by the daemon, released after it flushes.
-  Phase D3 must test suspend/resume on this host.
+  study). Mitigation if it does: a logind delay lock taken in-process by the
+  daemon (D3.4, built only if the evidence calls for it; a `systemd-inhibit`
+  wrapper in `ExecStart` is rejected). The decision rule is in
+  [desktop-session.md](desktop-session.md) 6.7 and the live measurement
+  (D3.3) in [desktop-session-checklist.md](desktop-session-checklist.md); the
+  result will be recorded here.
 - **Resume without network:** cached files keep working, uncached access returns
   `EIO` after the bounded timeouts (8.4).
 - **Resume with network:** the token is refreshed on the first call, Drive change
@@ -709,6 +732,7 @@ extension (Python, GObject). Not proposed for the first phases.
 | State | NAS state dir | `$XDG_STATE_HOME/home-drive/` |
 | Cache | none | `$XDG_CACHE_HOME/home-drive/` (section 8.3) |
 | Local path | `local_root` (`~/gdrive`) | mount point, e.g. `~/HomeDrive` |
+| Runtime dir | none | `$XDG_RUNTIME_DIR/home-drive/` (mode 0700, created by the agent, no `RuntimeDirectory=`) |
 | HTTP | 6090 | Unix socket `<runtime_dir>/control.sock` (no TCP) |
 | MQTT | `homedrive/<host>/<user>/` | `homedrive/<host>/<user>/desktop/` |
 
@@ -738,6 +762,14 @@ Rules the desktop binary enforces at startup:
   and vice versa. That is correct but doubles disk use for `Brain`. Excluding the
   NAS mode's remote from the mount is an option.
 
+- **The D0 `rclone mount` unit shares the mount point, the token file and the
+  default cache dir (`%C/home-drive`)** with `homedrive mount`. D0 takes no token
+  lock, and its `vfs.New` re-queues dirty items of an existing cache before the
+  mount fails. `homedrive-desktop-rclone.service` therefore has an
+  `ExecCondition=` that skips it when `%C/home-drive/.homedrive-cache.json`
+  exists. `homedrive mount` itself refuses an unmarked, non-empty cache dir, so
+  a D0 cache is moved aside when switching (desktop-session.md 6.6).
+
 **Decided (2026-11-15):** on this host desktop mode is the main agent and runs
 **beside** the development NAS-mode instance, which keeps its own config,
 state, `local_root` and (explicit) token file.
@@ -766,8 +798,11 @@ D5.
   fake `fs.Fs` values and rclone's real VFS over a hanging fake (no Google
   calls, per `homedrive-test-mocks`). Design: desktop-guardfs.md; the
   measurement against real Drive (M1) is still to do.
-- **D3: session unit, suspend/resume.** `homedrive-desktop.service` per 9.1,
-  `.desktop` fallback, measured logout and suspend/resume behaviour on this host.
+- **D3: session unit, suspend/resume** (#178, children in desktop-session.md 12):
+  D3.1 stale-mount recovery at start-up (#274); D3.2 the unit, packaging, docs
+  and the D0 guard (#275); D3.3 measured logout and suspend/resume on the desktop
+  host, by the maintainer; D3.4 a logind sleep delay lock, only if D3.3 shows a
+  freezer problem.
 - **D4: conflicts.** Journal fingerprints, `newer_wins` with `.old.<N>` in
   `GuardFs`, events. Mandatory tests mirroring PLAN.md §16.3's conflict cases.
 - **D5: pinning + observability.** Pinner, pin API and persistence, 80% rule,

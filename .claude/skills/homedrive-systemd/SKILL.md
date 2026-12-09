@@ -93,6 +93,34 @@ unverified; re-check when it first runs the user unit. No `StateDirectory=`: pat
 come from the config. The Makefile refuses user-mode start/install while the
 system unit is active or enabled.
 
+## Desktop user unit (`linux/homedrive-desktop.service`, #275)
+
+User unit for `homedrive mount`, shipped disabled in
+`/usr/lib/systemd/user/` by the `homedrive` `.deb` (mode 0644, not a
+conffile; `Recommends: fuse3`). `WantedBy=graphical-session.target`, never
+`default.target`; `Requisite=`/`PartOf=`/`After=graphical-session.target`;
+`Type=notify` (homedrive sends `READY=1`); `ExecStart=/usr/bin/homedrive mount`;
+`TimeoutStopSec=45`; `RestartSec=10` rising to 120 s (`RestartSteps=4`,
+`RestartMaxDelaySec=120`, systemd 254+); `StartLimitIntervalSec=0`. Design:
+`homedrive/docs/design/desktop-session.md`.
+
+**No hardening directives, unlike the NAS user unit above.** `fusermount3` is
+setuid, so `NoNewPrivileges=true` breaks mount and unmount, and in a user
+manager `SystemCallFilter=`, `SystemCallArchitectures=`, `RestrictNamespaces=`,
+`MemoryDenyWriteExecute=`, `LockPersonality=`, `RestrictRealtime=` and
+`RestrictAddressFamilies=` imply it. If `Protect*`/`Private*` ever took
+effect, the mount would sit in a private namespace invisible to Nautilus. Do
+not add any of them. CI greps for the main ones. Also no `ExecStop=` (SIGTERM does the
+flush and unmount) and no `RuntimeDirectory=` (systemd's default mode 0755 fails
+the agent's 0700 check, and removing the dir at stop deletes `desktop.json`).
+`TimeoutStopSec` must stay above `shutdown.flush_timeout` + 11 s.
+
+`postinst.sh` must not touch user managers: no `systemctl --global enable`, no
+`--user` calls. The docs tell users to run `systemctl --user daemon-reload`.
+Docs send checkout users to a drop-in (`systemctl --user edit`), never to an
+edit of the unit. The D0 unit (`homedrive-desktop-rclone.service`) has an
+`ExecCondition=` that skips it when the homedrive cache marker exists; keep it.
+
 ## /etc/default loading rules
 
 - `/etc/default/homedrive` — global, loaded for every instance. Required.

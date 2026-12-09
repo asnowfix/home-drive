@@ -46,8 +46,9 @@ Non-goals (each would have been nice):
 *Verified in code on `main` (138fd90):*
 
 - **Desktop mode.** D1's `homedrive mount` mounts rclone `vfs` (`CacheModeFull`) through
-  `cmd/mount2`. It starts no HTTP server (`internal/desktop/run.go`); desktop-mode.md §8.1 and
-  §8.6 plan one on `127.0.0.1:6091`.
+  `cmd/mount2`. Since #218 (PR #226) it serves the `/v1` control API over a Unix socket,
+  `<runtime_dir>/control.sock`, with no TCP listener (section 6.6 below;
+  desktop-mode.md §8.1 and §8.6).
 - **Configurable paths.** `mount_point` defaults to `~/HomeDrive` (#213). `runtime_dir` defaults to `$XDG_RUNTIME_DIR/home-drive`, with fallback
   `<state dir>/run`. Both can be overridden. `MkdirAll(runtime_dir, 0700)` leaves an existing
   directory's mode as it is.
