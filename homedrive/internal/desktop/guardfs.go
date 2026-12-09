@@ -8,6 +8,8 @@ import (
 
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
 
 // GuardFs sits between the VFS and the Drive fs.Fs (desktop-conflicts.md
@@ -15,15 +17,19 @@ import (
 // vfscache Item._store through operations.Copy on the fs.Fs given to vfs.New,
 // so wrapping that fs.Fs is the only place an upload can be seen.
 //
-// This is the skeleton: every method forwards to g.remote and wraps the
-// objects it returns. Conflict logic, deadlines and the change-feed tee are
-// added later (#246, #247, D2). Every remote call goes through g.remote,
-// never through a captured inner object's Fs, so a later decorator on
-// g.remote is inherited by all of them.
+// Most methods forward to g.remote and wrap the objects it returns. What
+// GuardFs adds: the conflict check on Put and guardObject.Update
+// (conflict_guard.go), the IssueTable record of failed transfers, feed records
+// for deletions and remote changes (guardnotify.go), and the hiding and
+// refusal of root trash folders (trashguard.go). With withBounds, g.remote is
+// a boundedFs, which gives every remote call a deadline and the breaker.
+// Every remote call goes through g.remote, never through a captured inner
+// object's Fs, so the decorator is inherited by all of them.
 type GuardFs struct {
 	remote   rclonefs.Fs
 	features *rclonefs.Features
 	relay    notifyRelay
+	health   *remoteHealth // the breaker's state; nil without withBounds
 
 	// Conflict detection (desktop-conflicts.md 6.3): cache is set by the
 	// mounter once the VFS exists; snaps holds the base saved across a rename
@@ -36,15 +42,51 @@ type GuardFs struct {
 	// Resolution (desktop-conflicts.md 6.5-6.8): event and audit sinks, and
 	// the .old.<N> names reserved by resolutions in flight.
 	conf conflictState
+
+	// issues is the last failed transfer per path (desktop-guardfs.md 5.7).
+	issues *IssueTable
 }
 
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
 // remote's own, so rclone's cache directories (vfs/<Name>/<Root>) and every
 // fs.Fingerprint string are identical to those of the unwrapped Fs.
-func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
-	g := &GuardFs{remote: remote, snaps: newFPTable(maxSnapshots), gaps: newGapTable(), transfers: newFPTable(maxTransfers)}
+//
+// With withBounds, every call to remote goes through a boundedFs (design
+// desktop-guardfs.md section 5.2). A call timeout of 0 means no deadline, but
+// the breaker still runs (section 8), so reachability keeps being reported;
+// without withBounds, remote is used as is.
+func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *GuardFs {
+	var o guardOptions
+	for _, apply := range opts {
+		apply(&o)
+	}
+	g := &GuardFs{snaps: newFPTable(maxSnapshots), gaps: newGapTable(), transfers: newFPTable(maxTransfers)}
+	if o.bounds != nil {
+		bo := *o.bounds
+		next := bo.OnChange
+		bo.OnChange = func(reachable bool, cause string) {
+			g.emitMount() // a mount record: clients refetch /v1/mount (5.3)
+			if next != nil {
+				next(reachable, cause)
+			}
+		}
+		b := newBoundedFs(ctx, remote, bo)
+		g.health = b.c.health
+		remote = b
+	}
+	g.issues = newIssueTable(nil, func(p string) { g.emitRemoved(p, feed.KindItem) })
+	g.remote = remote
 	g.features = guardFeatures(ctx, g, remote)
 	return g
+}
+
+type guardOptions struct{ bounds *remoteOptions }
+
+type guardOption func(*guardOptions)
+
+// withBounds bounds every remote call of the GuardFs (see NewGuardFs).
+func withBounds(o remoteOptions) guardOption {
+	return func(g *guardOptions) { g.bounds = &o }
 }
 
 // guardFeatures builds the feature set with rclone's wrapper idiom (Fill from
@@ -56,7 +98,7 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
 // (fail closed). WriteDirSetModTime, WriteMetadata and UserMetadata are left
 // false too: the methods behind them (DirSetModTime, SetMetadata) are not
 // forwarded.
-func guardFeatures(ctx context.Context, g *GuardFs, remote rclonefs.Fs) *rclonefs.Features {
+func guardFeatures(ctx context.Context, g rclonefs.Fs, remote rclonefs.Fs) *rclonefs.Features {
 	all := &rclonefs.Features{
 		CaseInsensitive: true, DuplicateFiles: true, ReadMimeType: true, WriteMimeType: true,
 		ReadMetadata:    true,
@@ -90,12 +132,18 @@ func (g *GuardFs) Features() *rclonefs.Features { return g.features }
 
 // List implements fs.Fs, wrapping the objects.
 func (g *GuardFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, error) {
+	if inRootTrash(dir) {
+		return nil, rclonefs.ErrorDirNotFound
+	}
 	entries, err := g.remote.List(ctx, dir)
-	return g.wrapEntries(entries), err
+	return g.wrapEntries(withoutRootTrash(entries)), err
 }
 
 // NewObject implements fs.Fs.
 func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object, error) {
+	if inRootTrash(remote) {
+		return nil, rclonefs.ErrorObjectNotFound
+	}
 	o, err := g.remote.NewObject(ctx, remote)
 	if err != nil {
 		return nil, err
@@ -107,14 +155,33 @@ func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object
 // It goes through the conflict check (conflict_guard.go), which may turn it
 // into an update of the file already at the path.
 func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) (rclonefs.Object, error) {
-	return g.upload(ctx, nil, in, src, options...)
+	if inRootTrash(src.Remote()) {
+		// Recorded so the user sees a reason: the VFS only calls Put when the
+		// write-back uploads the file, and it retries a refused one forever.
+		g.recordUpload(ctx, src.Remote(), errTrashRefused)
+		return nil, errTrashRefused
+	}
+	o, err := g.upload(ctx, nil, in, src, options...)
+	g.recordUpload(ctx, src.Remote(), err)
+	return o, err
 }
 
 // Mkdir implements fs.Fs.
-func (g *GuardFs) Mkdir(ctx context.Context, dir string) error { return g.remote.Mkdir(ctx, dir) }
+func (g *GuardFs) Mkdir(ctx context.Context, dir string) error {
+	if inRootTrash(dir) {
+		return errTrashRefused
+	}
+	return g.remote.Mkdir(ctx, dir)
+}
 
 // Rmdir implements fs.Fs.
-func (g *GuardFs) Rmdir(ctx context.Context, dir string) error { return g.remote.Rmdir(ctx, dir) }
+func (g *GuardFs) Rmdir(ctx context.Context, dir string) error {
+	err := g.remote.Rmdir(ctx, dir)
+	if err == nil {
+		g.emitRemoved(dir, feed.KindSubtree)
+	}
+	return err
+}
 
 // Move implements fs.Mover. Drive type-asserts its own object type, so the
 // wrapper is removed from src and put back on the result. The base of a dirty
@@ -124,6 +191,9 @@ func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) 
 	do, ok := g.remote.(rclonefs.Mover)
 	if !ok {
 		return nil, rclonefs.ErrorCantMove
+	}
+	if inRootTrash(remote) {
+		return nil, errTrashRefused
 	}
 	from := src.Remote()
 	snap := g.snapshotMove(from)
@@ -140,6 +210,9 @@ func (g *GuardFs) Copy(ctx context.Context, src rclonefs.Object, remote string) 
 	if !ok {
 		return nil, rclonefs.ErrorCantCopy
 	}
+	if inRootTrash(remote) {
+		return nil, errTrashRefused
+	}
 	o, err := do.Copy(ctx, unwrapObject(src), remote)
 	return g.wrapResult(o, err)
 }
@@ -151,6 +224,9 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	if !ok {
 		return rclonefs.ErrorCantDirMove
 	}
+	if inRootTrash(dstRemote) {
+		return errTrashRefused
+	}
 	if sg, ok := src.(*GuardFs); ok {
 		src = sg.remote
 	}
@@ -158,16 +234,25 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	if err == nil {
 		g.snaps.delPrefix(srcRemote)
 		g.transfers.delPrefix(srcRemote)
+		g.issues.ClearPrefix(srcRemote)
 	}
 	return err
 }
 
 // Purge implements fs.Purger.
 func (g *GuardFs) Purge(ctx context.Context, dir string) error {
-	if do, ok := g.remote.(rclonefs.Purger); ok {
-		return do.Purge(ctx, dir)
+	do, ok := g.remote.(rclonefs.Purger)
+	if !ok {
+		return rclonefs.ErrorCantPurge
 	}
-	return rclonefs.ErrorCantPurge
+	err := do.Purge(ctx, dir)
+	if err == nil {
+		g.snaps.delPrefix(dir)
+		g.transfers.delPrefix(dir)
+		g.issues.ClearPrefix(dir)
+		g.emitRemoved(dir, feed.KindSubtree)
+	}
+	return err
 }
 
 // DirCacheFlush implements fs.DirCacheFlusher.
@@ -192,7 +277,7 @@ func (g *GuardFs) ListR(ctx context.Context, dir string, callback rclonefs.ListR
 		return rclonefs.ErrorNotImplemented
 	}
 	return do.ListR(ctx, dir, func(entries rclonefs.DirEntries) error {
-		return callback(g.wrapEntries(entries))
+		return callback(g.wrapEntries(withoutRootTrash(entries)))
 	})
 }
 

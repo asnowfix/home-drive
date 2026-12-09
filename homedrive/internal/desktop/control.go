@@ -50,6 +50,7 @@ func startControl(rt *control.Runtime, m Mount, deps Deps, spec Spec, resolved s
 		h.abort()
 		return nil, fmt.Errorf("desktop: %w", err)
 	}
+	wireGuard(srv, m, fd, h.pins)
 	if err := installStatus(srv, m, h.pins, fd); err != nil {
 		h.abort()
 		return nil, err

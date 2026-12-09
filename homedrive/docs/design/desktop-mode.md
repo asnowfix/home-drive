@@ -344,9 +344,14 @@ homedrive mount (desktop mode of the single binary, started by the graphical ses
                           │
                           ▼
                      desktop.GuardFs  (homedrive's fs.Fs wrapper)
-                       - short remote timeouts: EIO instead of minute-long hangs
                        - conflict check before Update/Put (newer_wins, .old.<N>)
-                       - events to MQTT + audit log + store journal
+                       - IssueTable (last failed transfer per path), change-feed
+                         tee, deletion records, .Trash-* guard at the root
+                       - conflict events: audit log now, MQTT in D5 (no store journal)
+                          │ g.remote
+                          ▼
+                     boundedFs  (D2: per-call deadline, breaker, reachability;
+                                 desktop-guardfs.md)
                           │
                           ▼
                      backend/drive fs.Fs (rclone.conf via configfile)
@@ -435,10 +440,56 @@ connectivity probe and no queueing of metadata operations:
 - Reads of cached content are served by the VFS as usual.
 - Any operation that needs Drive while it is unreachable (read of uncached
   content, listing an uncached directory, `mkdir`, rename, delete) returns
-  **`EIO`**. The trial showed rclone blocking 150 to 543 s instead, so desktop
-  mode bounds remote calls with short timeouts and low retry counts (applied in
-  `GuardFs` or via rclone's `--contimeout`/`--timeout`/`--low-level-retries`
-  equivalents) so the error comes back in seconds, not minutes.
+  **`EIO`**. The trial showed rclone blocking 150 to 543 s instead, even with
+  `--contimeout 5s --timeout 20s`. The bound is applied in `GuardFs`
+  (`boundedFs`, desktop-guardfs.md), because the time goes into the Drive
+  pacer's escalating shared sleep and the OAuth refresh loop, which ignore
+  deadlines; rclone options alone cannot bound them. The options are set too
+  (below). An operation returns `EIO` within `remote.call_timeout` (5 s by
+  default), and at once while Drive stays unreachable (see "Reachability").
+  Bounds are per class: metadata calls get `call_timeout` for the whole call; a
+  listing gets it to the first page and between pages, so a large folder is
+  not cut while pages keep arriving; a download gets it until the first byte;
+  an upload has no total deadline (nobody waits on it: the write-back queue
+  uploads it) and, while Drive is unreachable, fails at once except for one lookup
+  probe per 5 s. A download that stalls
+  after its first byte takes about 30 s (`idle_timeout`) plus 55 s (rclone's
+  downloader retry) to fail *(inferred from rclone's code, not measured)*.
+  **`EIO` on a mutation (mkdir, rename, delete) does not prove it was not
+  applied**: a request sent before the deadline can still take effect on Drive.
+  The bounds are `desktop.yaml` keys (the `remote` key is either the remote
+  string or a mapping):
+
+  ```yaml
+  remote:
+    name: "gdrive:"       # default; the plain form `remote: gdrive:` still works
+    call_timeout: 5s      # one metadata call; 0 disables, else 1s to 120s
+    idle_timeout: 30s     # stalled connection (rclone Timeout); >= call_timeout
+  ```
+
+  Desktop mode also sets rclone `ConnectTimeout` 5 s, `Timeout` to
+  `idle_timeout` and `LowLevelRetries` 3 (`prepareRclone`; NAS mode keeps
+  rclone's defaults). `remote.call_timeout: 0` removes the deadlines, but the
+  breaker below still runs.
+- **Reachability and the breaker.** One timeout per call would still make a
+  file manager wait `call_timeout` for every call. `boundedFs` therefore keeps a
+  small breaker: a network-class failure (refused or timed-out connection, DNS
+  failure, dropped connection) or a timeout marks Drive unreachable, and later
+  calls fail at once with `EIO`, except one probe per 5 s (a real user or
+  write-back call, never synthetic traffic: an idle mount sends nothing). Any
+  successful answer closes it. A timeout does not open it if a call succeeded
+  within the last `call_timeout`, so a throttled Drive is not reported as an
+  outage. A Google API error (403, 404, an `invalid_grant`) counts as
+  reachable. This bends the earlier "no connectivity probe" rule: the breaker is
+  the memory of the last result, not a monitor. The state is `drive.reachable`
+  in `GET /v1/mount` (`null` until the first call; `last_ok` and `last_error`
+  are UTC times), a `mount` record in the change feed on each change, and one
+  INFO log line (`op=drive_reachable`). Abandoned calls are capped at 16 alive
+  at once. Rename and copy refuse a destination whose lookup just timed out
+  (the VFS ignores that error and would create a duplicate).
+- **Failed transfers** are kept per path, last failure only, in a table of 1,000
+  paths (`IssueTable`, served as `issue` in `POST /v1/status`). An open refused
+  because Drive is unreachable is not recorded.
 - Writes to already-open or cached files may still be queued as dirty uploads by
   the VFS; they are uploaded when Drive is reachable again and go through the
   conflict check of section 8.5, which closes the trial's "offline edit
@@ -540,13 +591,26 @@ journal in `internal/store`, and the "no base" mtime rule.
   copy whose master is on Drive, so `internal/trash` is **not** used for the
   cache. A delete through the mount deletes on Drive, and rclone's Drive
   backend sends it to the **Drive trash** (`use_trash`, default true): that is
-  the recovery path, and desktop mode must keep that default. Unverified and to
-  be measured in D1: what GNOME Files' "Move to Trash" does on a FUSE mount.
-  GLib may create a `.Trash-<uid>` folder at the mount's top, which here would
-  be a folder **on Drive**. D1 records the observed behaviour; if it creates
-  that folder, the mount hides and refuses `.Trash-*` at its root so that
-  "Move to Trash" fails over to a permanent-delete prompt (whose effect is the
-  Drive trash).
+  the recovery path, and desktop mode must keep that default. Measured on
+  2026-12-06 (#254): GLib does create `.Trash-<uid>` at the mount's top, a
+  folder **on Drive** outside Drive's own trash, and the `x-gvfs-notrash` mount
+  option does not reach GLib through `rclone mount` (it is a userspace option
+  that only util-linux `mount(8)` writes to `/run/mount/utab`; go-fuse's mount2
+  has no such path). So `GuardFs` hides `.Trash` and `.Trash-<digits>` at the
+  mount root (listings omit them, lookups answer not-found) and refuses to
+  create or move into them with `EPERM` (`trashguard.go`, #262), the names NAS
+  mode already excludes. A folder of that name that already exists on Drive is
+  hidden, never deleted. `mkdir` and a folder rename get the `EPERM` at once; a
+  *file* created at such a name succeeds in the VFS and fails when the
+  write-back uploads it, because the VFS calls the remote only then. The
+  refusal is recorded as an upload issue (`upload_failed`, so the user sees a
+  reason), at the cost of one table entry and one feed record per write-back
+  retry (at most about 12 an hour). The file stays dirty, so every unmount
+  waits the full `flush_timeout` (30 s) for it and logs "uploads still
+  pending". GNOME's own trash flow uses `mkdir`, which is refused at once; this
+  needs a deliberate `touch`. GLib is expected to fall back to "Delete permanently",
+  whose effect is the Drive trash; what GNOME Files shows is not yet checked by
+  hand (D3 checklist).
 - **Mass-deletion guard (#156).** It guards bisync, which desktop mode does not
   run. `rm -rf` through the mount deletes on Drive one call per item, like any
   file manager on a network filesystem; the Drive trash is the safety net. No
@@ -694,9 +758,14 @@ D5.
   dirty re-upload after restart and GNOME Files' "Move to Trash". Allow-list
   CI grep per section 6; NAS-mode arm64 RSS and start-up recorded before and
   after (section 7).
-- **D2: `GuardFs` + bounded timeouts.** `EIO` within seconds when Drive is
-  unreachable (no offline mode, section 8.4); tests with a fake `fs.Fs` (no
-  Google calls, per `homedrive-test-mocks`).
+- **D2: `GuardFs` + bounded timeouts (#177, epic #252, built).** `boundedFs`
+  bounds every remote call (deadlines, breaker): `EIO` within seconds when
+  Drive is unreachable (no offline mode, section 8.4); `drive.reachable`,
+  `IssueTable`, the `ChangeNotify` tee and deletion records for the Nautilus
+  extension (nautilus-extension.md Q13); the `.Trash-*` guard (8.8). Tests use
+  fake `fs.Fs` values and rclone's real VFS over a hanging fake (no Google
+  calls, per `homedrive-test-mocks`). Design: desktop-guardfs.md; the
+  measurement against real Drive (M1) is still to do.
 - **D3: session unit, suspend/resume.** `homedrive-desktop.service` per 9.1,
   `.desktop` fallback, measured logout and suspend/resume behaviour on this host.
 - **D4: conflicts.** Journal fingerprints, `newer_wins` with `.old.<N>` in
@@ -754,7 +823,13 @@ Answered on 2026-11-21:
   restated with it: NAS mode must not get heavier **at runtime**; D1 records
   NAS-mode arm64 RSS and start-up before and after.
 
+Answered by measurement on 2026-12-06 (#254, built in #262):
+
+- **`.Trash-<uid>` on the mount (was "settled by default"):** GLib creates it on
+  the mount and `x-gvfs-notrash` cannot prevent it, so `GuardFs` hides and
+  refuses it (section 8.8).
+
 No question is open. Points this design settles by default and the maintainer
-may still overrule: the token file default path (section 10), the
-`.Trash-<uid>` handling and the absence of a mass-deletion guard on the mount
-(section 8.8).
+may still overrule: the token file default path (section 10), the absence of
+a mass-deletion guard on the mount (section 8.8), and the breaker that bends
+"no connectivity probe" (section 8.4; desktop-guardfs.md section 13, Q2).

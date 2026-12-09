@@ -189,3 +189,37 @@ func assertOnlyUnder(t *testing.T, dir string, allowed ...string) {
 		}
 	}
 }
+
+func TestPrepareRclone_NetworkOptions(t *testing.T) {
+	tests := []struct {
+		name string
+		idle time.Duration
+		want time.Duration
+	}{
+		{"Configured", 12 * time.Second, 12 * time.Second},
+		{"ZeroSelectsDefault", 0, DefaultIdleTimeout},
+	}
+	// prepareRclone mutates process-global rclone config: restore it.
+	ci0 := rclonefs.GetConfig(context.Background())
+	connect, timeout, retries := ci0.ConnectTimeout, ci0.Timeout, ci0.LowLevelRetries
+	t.Cleanup(func() {
+		ci := rclonefs.GetConfig(context.Background())
+		ci.ConnectTimeout, ci.Timeout, ci.LowLevelRetries = connect, timeout, retries
+	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			spec := Spec{TokenFile: filepath.Join(dir, "rclone.conf"), CacheDir: filepath.Join(dir, "cache"),
+				IdleTimeout: tc.idle, CallTimeout: 5 * time.Second}
+			if err := prepareRclone(spec); err != nil {
+				t.Fatal(err)
+			}
+			ci := rclonefs.GetConfig(context.Background())
+			if time.Duration(ci.ConnectTimeout) != 5*time.Second || time.Duration(ci.Timeout) != tc.want ||
+				ci.LowLevelRetries != 3 {
+				t.Errorf("connect=%v timeout=%v retries=%d, want 5s %v 3",
+					ci.ConnectTimeout, ci.Timeout, ci.LowLevelRetries, tc.want)
+			}
+		})
+	}
+}

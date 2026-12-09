@@ -9,6 +9,8 @@ import (
 
 	rclonefs "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
 
 // guardObject wraps a remote object. The VFS reads File.o concurrently with
@@ -94,10 +96,13 @@ func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
 	return o.identity().SetModTime(ctx, t)
 }
 
-// Open implements fs.Object.
+// Open implements fs.Object. It reads through view(): when a later change sets
+// content (D4's remote-newer copy), that object must come from g.remote (the
+// boundedFs), or Open is no longer bounded to time to first byte.
 func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) (io.ReadCloser, error) {
 	v := o.view()
 	rc, err := v.Open(ctx, options...)
+	o.g.recordOpen(ctx, v.Remote(), err)
 	if err == nil {
 		o.g.recordTransfer(ctx, v.Remote(), v) // the version the cache now holds
 	}
@@ -109,6 +114,7 @@ func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) 
 // mismatch, removes this object itself). No lock is held across the upload.
 func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) error {
 	_, err := o.g.upload(ctx, o, in, src, options...)
+	o.g.recordUpload(ctx, src.Remote(), err)
 	return err
 }
 
@@ -118,6 +124,7 @@ func (o *guardObject) Remove(ctx context.Context) error {
 	err := o.identity().Remove(ctx)
 	if err == nil {
 		o.g.forget(path)
+		o.g.emitRemoved(path, feed.KindItem)
 	}
 	return err
 }

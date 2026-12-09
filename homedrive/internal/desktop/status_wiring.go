@@ -17,6 +17,9 @@ func installStatus(srv *control.Server, m Mount, svc *pins.Service, fd *feed.Fee
 	if svc != nil {
 		opt.Pins = svc
 	}
+	if gp, ok := m.(guardProvider); ok && gp.Guard() != nil {
+		opt.Issues = issueSource{gp.Guard().issues}
+	}
 	if p := probeOf(m); p != nil {
 		opt.Cache = p
 	}

@@ -1099,7 +1099,13 @@ beside NAS mode's `homedrive run`, in the same binary.
     skips with that cause there and the mount error carries a hint; see
     `homedrive/docs/dev-environment.md` and #184. Not verified against a
     real Drive remote.
-- [ ] D2: `GuardFs` + bounded timeouts (#177).
+- [x] D2: `GuardFs` + bounded timeouts (#177, epic #252). `boundedFs` gives
+  every remote call a deadline and a breaker (`EIO` within `remote.call_timeout`,
+  5 s by default), `drive.reachable` in `/v1/mount`, `IssueTable` in
+  `/v1/status`, the change-feed tee, and the `.Trash-*` guard at the mount
+  root. Verified with fakes and rclone's real VFS over a hanging fake Drive;
+  not measured against real Drive (design `docs/design/desktop-guardfs.md`
+  section 10, M1).
 - [ ] D3: session unit, suspend/resume (#178).
 - [x] D4: conflicts (#179, epic #243). `GuardFs` detects a remote change
     since the local edit started and applies `newer_wins` with the loser kept
