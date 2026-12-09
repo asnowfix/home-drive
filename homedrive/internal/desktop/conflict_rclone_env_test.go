@@ -81,6 +81,21 @@ type realEnv struct {
 // FUSE. seed maps remote paths to contents (mtime one hour ago).
 func newRealEnv(t *testing.T, seed map[string]string) *realEnv {
 	t.Helper()
+	// 100 ms, not rclone's 5 s default: keeps the tests fast.
+	// TestGuardRealVFS_AtomicSaveProdTiming covers the production values (#288).
+	return newRealEnvTimed(t, seed, 100*time.Millisecond, time.Second)
+}
+
+// newRealEnvProd keeps the handle-caching and writeback values vfsOptions
+// gives production.
+func newRealEnvProd(t *testing.T, seed map[string]string) *realEnv {
+	t.Helper()
+	return newRealEnvTimed(t, seed, 0, 0)
+}
+
+// newRealEnvTimed overrides HandleCaching and WriteBack when non-zero.
+func newRealEnvTimed(t *testing.T, seed map[string]string, handleCaching, writeBack time.Duration) *realEnv {
+	t.Helper()
 	sandbox := t.TempDir()
 	home := filepath.Join(sandbox, "home")
 	for _, k := range []string{"HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"} {
@@ -104,11 +119,12 @@ func newRealEnv(t *testing.T, seed map[string]string) *realEnv {
 	e.fs = newDriveLikeFs(t, e.remote)
 	e.ev = &stampedEvents{}
 	e.opt = vfsOptions(e.spec)
-	// 100 ms, not rclone's 5 s default: avoids the rclone race of #288 (an
-	// item closing after a rename over its path stomps the new file's mtime and
-	// metadata). #288 owns the production-value test.
-	e.opt.HandleCaching = rclonefs.Duration(100 * time.Millisecond)
-	e.opt.WriteBack = rclonefs.Duration(time.Second)
+	if handleCaching != 0 {
+		e.opt.HandleCaching = rclonefs.Duration(handleCaching)
+	}
+	if writeBack != 0 {
+		e.opt.WriteBack = rclonefs.Duration(writeBack)
+	}
 	e.start(true)
 	t.Cleanup(func() { e.v.Shutdown() })
 	return e
