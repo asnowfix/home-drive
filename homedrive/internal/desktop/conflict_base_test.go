@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,5 +313,49 @@ func TestGuard_PollNotificationSnapshots(t *testing.T) {
 	n.fn("a.txt", rclonefs.EntryObject)
 	if snapAtVFS != "fp-base" {
 		t.Errorf("snapshot when the VFS was told = %q, want fp-base", snapAtVFS)
+	}
+}
+
+// putHookFs runs after is called after every Put reached the remote.
+type putHookFs struct {
+	*fakeDriveFs
+	after func()
+}
+
+func (h *putHookFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, opts ...rclonefs.OpenOption) (rclonefs.Object, error) {
+	o, err := h.fakeDriveFs.Put(ctx, in, src, opts...)
+	h.after()
+	return o, err
+}
+
+// TestGuard_UploadWindows: a notification for a dirty path that arrives right
+// after the remote Put returned (before the upload is recorded), or right
+// after the upload returned (rclone has not cleared Dirty), leaves no
+// snapshot behind, so the next edit does not conflict with our own upload.
+func TestGuard_UploadWindows(t *testing.T) {
+	h := &putHookFs{fakeDriveFs: newFakeDriveFs()}
+	g := NewGuardFs(context.Background(), h)
+	e := &guardEnv{g: g, f: h.fakeDriveFs, data: t.TempDir(), meta: t.TempDir()}
+	g.cache.Store(&guardCache{probe: cacheprobe.New(e.meta), dataRoot: e.data})
+	e.item(t, "new.txt", "fp-old", true)
+	g.transfers.put("new.txt", "fp-old")
+	var inWindow string
+	h.after = func() {
+		g.snapshotChanged("new.txt", rclonefs.EntryObject) // before recordTransfer
+		inWindow, _ = g.snaps.get("new.txt")
+	}
+	if _, err := g.Put(context.Background(), strings.NewReader(localEdit), localSrc("new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if inWindow != "fp-old" {
+		t.Fatalf("the test did not exercise the window: snapshot inside Put = %q", inWindow)
+	}
+	if got, ok := g.snaps.get("new.txt"); ok {
+		t.Errorf("snapshot %q survived the upload", got)
+	}
+	// After the upload, rclone still shows Dirty with the old fingerprint.
+	g.snapshotChanged("new.txt", rclonefs.EntryObject)
+	if got, ok := g.snaps.get("new.txt"); ok {
+		t.Errorf("snapshot %q taken in the gap after the upload", got)
 	}
 }
