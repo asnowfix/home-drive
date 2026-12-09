@@ -190,6 +190,40 @@ Every modification to conflict resolution must keep these passing:
 
 Tests live in `internal/syncer/conflict_test.go` and use `MemFS`.
 
+## Desktop mode (`homedrive mount`): a different mechanism
+
+Everything above is the NAS syncer. Desktop mode has no journal and no
+local-root watcher; its resolution lives in `internal/desktop`
+(`conflict_guard.go`, `conflict_resolve.go`, `conflict_events.go`), designed
+in `homedrive/docs/design/desktop-conflicts.md`. The NAS rule "use the
+journal, not a filesystem listing" stays as it is for NAS code. For desktop
+code:
+
+- **Where**: `GuardFs.upload` decides when the VFS writeback uploads a dirty
+  file; the base of the local edit is the VFS item's fingerprint (design 6.3).
+- **Policy**: `newer_wins` only, no setting. Equal mtimes: local wins, WARN.
+  A name that is already an `.old.<N>` copy is never checked (no chains).
+- **Local newer**: server-side `Copy` of the remote to `<path>.old.<N>`, then
+  `Update` of `<path>` by its Drive ID (ID, shares and revisions kept).
+- **Remote newer**: upload the local content as `<path>.old.<N>` with
+  `PutUnchecked`, then rebase the `dst` object (identity = winner, content =
+  the kept copy) so rclone's `verify` passes and the item is clean; inject a
+  change so the VFS re-lists and fetches the winner.
+- **Delete vs modify**: the edit is uploaded as a new file at the path;
+  `conflict.detected` with `delete_vs_modify:keep_modified`, no
+  `conflict.resolved`, no copy.
+- **`<N>`**: the first free on Drive (one `List` of the parent), in the VFS
+  cache metadata, and among resolutions in flight (reserved in a mutex set).
+  There is no journal, so a sibling `<path>.old.<K>` with the loser's size
+  and MD5 is reused instead (retry and restart safe).
+- **Events and audit**: same payloads as NAS mode through the
+  `conflictEvents` interface (nil until D5, #180); audit lines go to
+  `<state_dir>/audit.jsonl`. A failed copy is an ERROR log plus an audit
+  error line, never a `conflict.resolved`.
+- **Tests**: `TestGuard_Conflict_*`, `TestGuard_OldN_Collision`,
+  `TestGuard_CopyFails`, `TestGuard_RemoteDeleted`, `TestGuard_RemoteRenamed`,
+  `TestGuard_RetryReusesCopy` on `fakeDriveFs`.
+
 ## Loop prevention
 
 After resolving and syncing, write the **new** journal entry. The
