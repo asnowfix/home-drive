@@ -86,12 +86,17 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 	if err != nil {
 		return nil, err
 	}
-	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
+	// Order matters (#287): a change notification can arrive at any point
+	// after the remote call. The record comes first so the gap marker is not
+	// cleared by a stale record; the snapshot goes last, dropping one a
+	// notification took before the marker existed.
 	if content != nil {
 		g.recordTransfer(ctx, p, content) // the cache holds the local content
 	} else {
 		g.recordTransfer(ctx, p, o)
 	}
+	g.gaps.set(p)  // rclone clears Dirty a moment later: no snapshot until then
+	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
 	if dst != nil {
 		dst.rebind(o, content)
 		return nil, nil

@@ -8,6 +8,7 @@ import (
 
 	rclonefs "github.com/rclone/rclone/fs"
 
+	"github.com/asnowfix/home-drive/homedrive/internal/desktop/cacheprobe"
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/feed"
 )
 
@@ -219,3 +220,50 @@ func TestGuardContributor_Features(t *testing.T) {
 		t.Errorf("features after unwire = %v", f)
 	}
 }
+
+// TestGuard_PollNotificationAllSinks: one poll notification for a dirty path
+// reaches the change feed, the pinner and the VFS (D2's tee), and the conflict
+// snapshot is taken before the first of them (D4, #287).
+func TestGuard_PollNotificationAllSinks(t *testing.T) {
+	n := &notifyingFake{fakeDriveFs: newFakeDriveFs()}
+	g := NewGuardFs(context.Background(), n)
+	e := &guardEnv{g: g, meta: t.TempDir()}
+	g.cache.Store(&guardCache{probe: cacheprobe.New(e.meta), dataRoot: t.TempDir()})
+	e.item(t, "a.txt", "fp-base", true)
+
+	var order []string
+	snapAt := map[string]string{}
+	snap := func(sink string) {
+		snapAt[sink], _ = g.snaps.get("a.txt")
+		order = append(order, sink)
+	}
+	clk := &orderClock{}
+	fd := feed.New(feed.Options{Clock: clk})
+	g.SetFeed(fd)
+	g.SetPins(&hookPins{fn: func() { snap("pins") }})
+	g.ChangeNotify(context.Background(), func(string, rclonefs.EntryType) { snap("vfs") }, make(chan time.Duration))
+
+	n.fn("a.txt", rclonefs.EntryObject)
+
+	if !reflect.DeepEqual(order, []string{"pins", "vfs"}) {
+		t.Fatalf("sinks = %v, want [pins vfs]", order)
+	}
+	for sink, fp := range snapAt {
+		if fp != "fp-base" {
+			t.Errorf("snapshot when %s was told = %q, want fp-base", sink, fp)
+		}
+	}
+	clk.flush()
+	recs, _, _ := fd.Poll(context.Background(), 0, 0)
+	if len(recs) != 1 || recs[0].Path != "a.txt" || recs[0].Kind != feed.KindItem {
+		t.Errorf("feed records = %+v, want one item record for a.txt", recs)
+	}
+	if got, _ := g.snaps.get("a.txt"); got != "fp-base" {
+		t.Errorf("snapshot after the notification = %q, want fp-base", got)
+	}
+}
+
+// hookPins runs fn on every NotifyChange.
+type hookPins struct{ fn func() }
+
+func (h *hookPins) NotifyChange(string) { h.fn() }
