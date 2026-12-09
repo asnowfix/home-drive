@@ -191,22 +191,91 @@ func (g *GuardFs) snapshotChanged(path string, typ rclonefs.EntryType) {
 	if c == nil || typ != rclonefs.EntryObject {
 		return
 	}
-	if _, ok := g.snaps.get(path); ok || !c.lookupMeta(path).Dirty {
+	if _, ok := g.snaps.get(path); ok {
 		return
 	}
-	fp, source := g.baseOf(path, c)
-	if source == baseNone {
+	info := c.lookupMeta(path)
+	if !info.Dirty {
+		g.gaps.del(path)
 		return
 	}
-	// An upload of this path has returned but rclone has not cleared Dirty
-	// yet (item._store runs after operations.Copy): the item's fingerprint is
-	// then still the old one while the transfer record holds the version just
-	// uploaded. That is not an edit that started from the old version; a
-	// snapshot would make the next edit conflict with our own upload.
-	if tfp, ok := g.transfers.get(path); ok && source == baseItem && tfp != fp {
+	if g.inUploadGap(path, info.Fingerprint) {
 		return
 	}
-	g.snaps.put(path, fp)
+	if fp, source := g.baseOf(path, c); source != baseNone {
+		g.snaps.put(path, fp)
+	}
+}
+
+// inUploadGap reports whether an upload of path has returned but rclone has
+// not yet finished with the item (item._store runs after operations.Copy:
+// it rewrites the fingerprint, then clears Dirty). In that gap the item is
+// still Dirty with the old fingerprint while the upload's own version is the
+// remote; a snapshot would make the next edit conflict with our own upload.
+// The marker (set in upload) ends when the item's fingerprint equals the
+// transfer record, or after gapTTL.
+func (g *GuardFs) inUploadGap(path, itemFP string) bool {
+	if !g.gaps.active(path) {
+		return false
+	}
+	if tfp, ok := g.transfers.get(path); ok && tfp == itemFP {
+		g.gaps.del(path)
+		return false
+	}
+	return true
+}
+
+// Bounds of the upload-gap markers.
+const (
+	gapTTL  = 5 * time.Second
+	maxGaps = 256
+)
+
+// gapTable holds the paths whose upload returned a moment ago. Bounded;
+// expired entries are dropped first when it is full.
+type gapTable struct {
+	mu  sync.Mutex
+	now func() time.Time
+	at  map[string]time.Time
+}
+
+func newGapTable() *gapTable { return &gapTable{now: time.Now, at: map[string]time.Time{}} }
+
+func (t *gapTable) set(path string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	if len(t.at) >= maxGaps {
+		for k, v := range t.at {
+			if now.Sub(v) > gapTTL {
+				delete(t.at, k)
+			}
+		}
+		for k := range t.at { // still full: the marker is advisory, make room
+			if len(t.at) < maxGaps {
+				break
+			}
+			delete(t.at, k)
+		}
+	}
+	t.at[path] = now
+}
+
+func (t *gapTable) active(path string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v, ok := t.at[path]
+	if ok && t.now().Sub(v) > gapTTL {
+		delete(t.at, path)
+		return false
+	}
+	return ok
+}
+
+func (t *gapTable) del(path string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.at, path)
 }
 
 // moved updates the tables after a successful Move from -> to.

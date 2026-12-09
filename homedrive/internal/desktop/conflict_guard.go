@@ -87,6 +87,7 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 		return nil, err
 	}
 	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
+	g.gaps.set(p)  // rclone clears Dirty a moment later: no snapshot until then
 	if content != nil {
 		g.recordTransfer(ctx, p, content) // the cache holds the local content
 	} else {

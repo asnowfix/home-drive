@@ -225,6 +225,10 @@ func TestGuard_BaseOf_Order(t *testing.T) {
 }
 
 func TestGuard_SnapshotChanged(t *testing.T) {
+	const (
+		fresh   = "fresh"   // an upload of the path returned just now
+		expired = "expired" // ... longer ago than gapTTL
+	)
 	tests := []struct {
 		name     string
 		typ      rclonefs.EntryType
@@ -232,17 +236,26 @@ func TestGuard_SnapshotChanged(t *testing.T) {
 		item     bool
 		presnap  string
 		transfer string // last transfer record of the path
+		gap      string
 		wantSnap string
 	}{
-		{"dirty object", rclonefs.EntryObject, true, true, "", "", "fp-base"},
-		{"clean object", rclonefs.EntryObject, false, true, "", "", ""},
-		{"directory", rclonefs.EntryDirectory, true, true, "", "", ""},
-		{"no item", rclonefs.EntryObject, false, false, "", "", ""},
-		{"existing snapshot kept", rclonefs.EntryObject, true, true, "fp-older", "", "fp-older"},
-		{"transfer matches the item", rclonefs.EntryObject, true, true, "", "fp-base", "fp-base"},
+		{"dirty object", rclonefs.EntryObject, true, true, "", "", "", "fp-base"},
+		{"clean object", rclonefs.EntryObject, false, true, "", "", "", ""},
+		{"directory", rclonefs.EntryDirectory, true, true, "", "", "", ""},
+		{"no item", rclonefs.EntryObject, false, false, "", "", "", ""},
+		{"existing snapshot kept", rclonefs.EntryObject, true, true, "fp-older", "", "", "fp-older"},
+		{"transfer matches the item", rclonefs.EntryObject, true, true, "", "fp-base", "", "fp-base"},
+		// The item and the transfer record legitimately differ without an
+		// upload in flight: these must still be snapshotted.
+		{"collaborative: item moved to the remote version, record is ours", rclonefs.EntryObject, true, true, "", "fp-ours", "", "fp-base"},
+		{"rename over an existing path", rclonefs.EntryObject, true, true, "", "fp-overwritten", "", "fp-base"},
+		{"after a remote-newer winner was opened", rclonefs.EntryObject, true, true, "", "fp-winner-download", "", "fp-base"},
 		// Put returned, rclone has not cleared Dirty: the item still has the
 		// old fingerprint, the transfer record the uploaded one.
-		{"after an upload, before Dirty clears", rclonefs.EntryObject, true, true, "", "fp-uploaded", ""},
+		{"upload gap", rclonefs.EntryObject, true, true, "", "fp-uploaded", fresh, ""},
+		{"upload gap over: item caught up", rclonefs.EntryObject, true, true, "", "fp-base", fresh, "fp-base"},
+		{"upload gap expired", rclonefs.EntryObject, true, true, "", "fp-uploaded", expired, "fp-base"},
+		{"upload gap, item already clean", rclonefs.EntryObject, false, true, "", "fp-uploaded", fresh, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -256,7 +269,17 @@ func TestGuard_SnapshotChanged(t *testing.T) {
 			if tt.transfer != "" {
 				e.g.transfers.put("d/a.txt", tt.transfer)
 			}
+			switch tt.gap {
+			case fresh:
+				e.g.gaps.set("d/a.txt")
+			case expired:
+				e.g.gaps.set("d/a.txt")
+				e.g.gaps.now = func() time.Time { return time.Now().Add(2 * gapTTL) }
+			}
 			e.g.snapshotChanged("d/a.txt", tt.typ)
+			if !tt.dirty && e.g.gaps.active("d/a.txt") {
+				t.Error("marker kept for a clean item")
+			}
 			got, _ := e.g.snaps.get("d/a.txt")
 			if got != tt.wantSnap {
 				t.Errorf("snapshot = %q, want %q", got, tt.wantSnap)

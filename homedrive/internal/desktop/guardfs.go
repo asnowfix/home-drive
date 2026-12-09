@@ -30,6 +30,7 @@ type GuardFs struct {
 	// of a dirty item, transfers the last version transferred per path.
 	cache     atomic.Pointer[guardCache]
 	snaps     *fpTable
+	gaps      *gapTable // uploads that returned before rclone cleared Dirty
 	transfers *fpTable
 
 	// Resolution (desktop-conflicts.md 6.5-6.8): event and audit sinks, and
@@ -41,7 +42,7 @@ type GuardFs struct {
 // remote's own, so rclone's cache directories (vfs/<Name>/<Root>) and every
 // fs.Fingerprint string are identical to those of the unwrapped Fs.
 func NewGuardFs(ctx context.Context, remote rclonefs.Fs) *GuardFs {
-	g := &GuardFs{remote: remote, snaps: newFPTable(maxSnapshots), transfers: newFPTable(maxTransfers)}
+	g := &GuardFs{remote: remote, snaps: newFPTable(maxSnapshots), gaps: newGapTable(), transfers: newFPTable(maxTransfers)}
 	g.features = guardFeatures(ctx, g, remote)
 	return g
 }
