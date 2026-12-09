@@ -483,8 +483,7 @@ Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
   are logged (slog) and written to `<state_dir>/audit.jsonl`.
 
 This replaces rclone's silent "keep local, overwrite remote". Measured limits
-(desktop-conflicts.md section 14): an atomic save within `--vfs-handle-caching`
-(5 s) of reading the old file gets the old file's mtime (#288); a dirty file
+(desktop-conflicts.md section 14): a dirty file
 that the VFS re-lists without a Drive change notification (the Drive poll is
 failing, or the directory listing expired first), is then re-opened with I/O and
 touched, loses its base and the conflict is missed (#287); and a restart loses
