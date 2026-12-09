@@ -56,12 +56,16 @@ func TestBoundedFs_EveryMethodBounded(t *testing.T) {
 		})
 	}
 	// Uploads have no deadline of their own: they return as soon as the
-	// breaker is open (here, opened by a timed-out lookup).
+	// breaker is open (here, opened by a timed-out lookup). GuardFs.Put
+	// fails earlier, at the conflict check's NewObject (a metadata call), so
+	// it does not show that an upload never takes the probe slot: BoundedPut
+	// calls the boundedFs upload route directly, and so does PutUnchecked.
 	uploads := []struct {
 		name string
 		op   func(r *boundedRig) error
 	}{
 		{"Put", func(r *boundedRig) error { _, err := r.g.Put(ctx, in(), srcInfo("n", t0)); return err }},
+		{"BoundedPut", func(r *boundedRig) error { _, err := r.b.Put(ctx, in(), srcInfo("n", t0)); return err }},
 		{"PutUnchecked", func(r *boundedRig) error { _, err := r.b.PutUnchecked(ctx, in(), srcInfo("n", t0)); return err }},
 	}
 	for _, tc := range uploads {

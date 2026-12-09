@@ -192,6 +192,7 @@ func (g *GuardFs) moved(from, to, snap string) {
 func (g *GuardFs) forget(path string) {
 	g.snaps.del(path)
 	g.transfers.del(path)
+	g.issues.Clear(path)
 }
 
 // isDirty reports whether the cache holds unuploaded changes for path.

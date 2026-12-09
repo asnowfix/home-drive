@@ -71,19 +71,26 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	// rclone disables the cache with only a log line (#234): refuse to run
 	// uncached, since cap, eviction and pinning all depend on it.
 	if err := requireDiskCache(mp.VFS.Stats()); err != nil {
-		closeQuietly(audit)
-		if uerr := mp.Unmount(); uerr != nil {
-			return nil, errors.Join(err, fmt.Errorf("desktop: unmount: %w", uerr))
-		}
-		return nil, err
+		return nil, errors.Join(err, abortMount(mp, audit))
 	}
 	// Uploads fail retryably until the guard knows where the cache metadata is.
 	if !guard.attachVFS(mp.VFS.Stats(), vopt.FastFingerprint) {
-		closeQuietly(audit)
-		_ = mp.Unmount()
-		return nil, fmt.Errorf("desktop: VFS reports no cache metadata path: %w", ErrVFSCacheDisabled)
+		err := fmt.Errorf("desktop: VFS reports no cache metadata path: %w", ErrVFSCacheDisabled)
+		return nil, errors.Join(err, abortMount(mp, audit))
 	}
 	return &rcloneMount{mp: mp, guard: guard, audit: audit}, nil
+}
+
+// abortMount undoes a mount that did not become usable: unmount first (it
+// shuts the VFS down, whose last uploads write audit lines), then close the
+// audit log. It returns the unmount error, if any.
+func abortMount(mp *mountlib.MountPoint, audit io.Closer) error {
+	err := mp.Unmount()
+	closeQuietly(audit)
+	if err != nil {
+		return fmt.Errorf("desktop: unmount: %w", err)
+	}
+	return nil
 }
 
 var (
