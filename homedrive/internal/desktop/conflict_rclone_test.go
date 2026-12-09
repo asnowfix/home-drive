@@ -1,0 +1,105 @@
+package desktop
+
+import (
+	"testing"
+	"time"
+)
+
+const (
+	remoteEdit  = "edited on Drive meanwhile"
+	baseContent = "original content"
+)
+
+// boolInt is 1 for true.
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// TestGuardRealVFS_Trial is the trial of 2026-11-15 (desktop-mode.md 3.2):
+// a cached file is edited locally, Drive changes the same file before the
+// upload, and both versions must survive.
+func TestGuardRealVFS_Trial(t *testing.T) {
+	cases := []struct {
+		name        string
+		remoteMtime time.Duration // relative to now
+		wantP       string
+		wantOld     string
+	}{
+		{"local newer", -time.Minute, localEdit, remoteEdit},
+		{"remote newer", time.Hour, remoteEdit, localEdit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRealEnv(t, map[string]string{"a.txt": baseContent})
+			if got := e.read("a.txt"); got != baseContent {
+				t.Fatalf("first read = %q", got)
+			}
+			e.write("a.txt", localEdit)
+			e.waitDirty("a.txt")
+			e.putRemote("a.txt", remoteEdit, time.Now().Add(tc.remoteMtime))
+			e.waitUploaded("a.txt")
+
+			if got, _ := e.remoteBody("a.txt"); got != tc.wantP {
+				t.Errorf("a.txt on Drive = %q, want %q", got, tc.wantP)
+			}
+			if got, _ := e.remoteBody("a.txt.old.1"); got != tc.wantOld {
+				t.Errorf("a.txt.old.1 on Drive = %q, want %q", got, tc.wantOld)
+			}
+			if e.ev.count("conflict.detected") != 1 || e.ev.count("conflict.resolved") != 1 {
+				t.Errorf("events = %+v", e.ev.got)
+			}
+		})
+	}
+}
+
+// TestGuardRealVFS_AtomicSave covers the editors that never write P in place
+// (design B1): gedit writes .goutputstream-XXXXXX and renames it over P,
+// rsync writes .P.XXXXXX. The renamed file has no remote object, so the base
+// comes from the last transfer of P.
+func TestGuardRealVFS_AtomicSave(t *testing.T) {
+	patterns := map[string]string{"gedit": ".goutputstream-ABC123", "rsync": ".a.txt.Xy12Zk"}
+	cases := []struct {
+		name        string
+		remoteMtime time.Duration // zero: Drive unchanged
+		wantP       string
+		wantOld     string // "": no copy
+	}{
+		{"remote unchanged", 0, localEdit, ""},
+		{"remote changed, local newer", -time.Minute, localEdit, remoteEdit},
+		{"remote changed, remote newer", time.Hour, remoteEdit, localEdit},
+	}
+	for pname, tmp := range patterns {
+		for _, tc := range cases {
+			t.Run(pname+"/"+tc.name, func(t *testing.T) {
+				e := newRealEnv(t, map[string]string{"a.txt": baseContent})
+				e.read("a.txt")
+				e.letItemsClose() // see letItemsClose
+				e.write(tmp, localEdit)
+				e.rename(tmp, "a.txt")
+				e.waitDirty("a.txt")
+				if tc.remoteMtime != 0 {
+					e.putRemote("a.txt", remoteEdit, time.Now().Add(tc.remoteMtime))
+				}
+				e.waitUploaded("a.txt")
+
+				if got, _ := e.remoteBody("a.txt"); got != tc.wantP {
+					t.Errorf("a.txt on Drive = %q, want %q", got, tc.wantP)
+				}
+				old, hasOld := e.remoteBody("a.txt.old.1")
+				if hasOld != (tc.wantOld != "") || old != tc.wantOld {
+					t.Errorf("a.txt.old.1 = %q (exists %v), want %q", old, hasOld, tc.wantOld)
+				}
+				want := boolInt(tc.wantOld != "")
+				if got := e.ev.count("conflict.detected"); got != want {
+					t.Errorf("conflict.detected events = %d, want %d", got, want)
+				}
+				if names := e.remoteNames(); len(names) != 1+want {
+					t.Errorf("Drive holds %v: a temp file leaked or a copy is missing", names)
+				}
+			})
+		}
+	}
+}
