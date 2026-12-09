@@ -3,6 +3,8 @@ package desktop
 import (
 	"testing"
 	"time"
+
+	rclonefs "github.com/rclone/rclone/fs"
 )
 
 const (
@@ -101,5 +103,56 @@ func TestGuardRealVFS_AtomicSave(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestGuardRealVFS_AtomicSaveCrashWindow answers the question of #288: after
+// an atomic save, the item metadata on disk must say Dirty until the upload,
+// so a restart (a crash) still uploads the edit. With rclone's 5 s
+// handle-caching the old item's late close wrote Dirty=false over it.
+func TestGuardRealVFS_AtomicSaveCrashWindow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the handle-caching window")
+	}
+	e := newRealEnvProd(t, map[string]string{"a.txt": baseContent})
+	e.opt.WriteBack = rclonefs.Duration(time.Hour) // never uploads before the "crash"
+	e.restart(true)
+	e.read("a.txt")
+	e.write(".goutputstream-ABC123", localEdit)
+	e.rename(".goutputstream-ABC123", "a.txt")
+	e.waitDirty("a.txt")
+	time.Sleep(time.Duration(e.opt.HandleCaching) + time.Second) // the old item has closed
+	if !e.probe.Lookup("a.txt").Dirty {
+		t.Fatal("metadata says Dirty=false after the old item closed: a crash now drops the edit")
+	}
+	e.opt.WriteBack = rclonefs.Duration(time.Second)
+	e.restart(true)
+	e.waitUploaded("a.txt")
+	if got, _ := e.remoteBody("a.txt"); got != localEdit {
+		t.Errorf("a.txt on Drive after restart = %q, want %q", got, localEdit)
+	}
+}
+
+// TestGuardRealVFS_AtomicSaveProdTiming is TestGuardRealVFS_AtomicSave at the
+// production handle-caching and writeback values, saving right after the read
+// (#288): the grace timer of the read's cache item must not stamp the old
+// remote mtime on the renamed file.
+func TestGuardRealVFS_AtomicSaveProdTiming(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out the production writeback delay")
+	}
+	e := newRealEnvProd(t, map[string]string{"a.txt": baseContent})
+	e.read("a.txt")
+	e.write(".goutputstream-ABC123", localEdit)
+	e.rename(".goutputstream-ABC123", "a.txt")
+	e.waitDirty("a.txt")
+	e.putRemote("a.txt", remoteEdit, time.Now().Add(-time.Minute))
+	e.waitUploaded("a.txt")
+
+	if got, _ := e.remoteBody("a.txt"); got != localEdit {
+		t.Errorf("a.txt on Drive = %q, want %q (the fresh save lost newer_wins)", got, localEdit)
+	}
+	if got, _ := e.remoteBody("a.txt.old.1"); got != remoteEdit {
+		t.Errorf("a.txt.old.1 on Drive = %q, want %q", got, remoteEdit)
 	}
 }

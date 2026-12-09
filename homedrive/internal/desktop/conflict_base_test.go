@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,5 +223,139 @@ func TestGuard_BaseOf_Order(t *testing.T) {
 				t.Errorf("baseOf = %q, %s; want %q, %s", fp, src, tt.wantFP, tt.want)
 			}
 		})
+	}
+}
+
+func TestGuard_SnapshotChanged(t *testing.T) {
+	const (
+		fresh   = "fresh"   // an upload of the path returned just now
+		expired = "expired" // ... longer ago than gapTTL
+	)
+	tests := []struct {
+		name     string
+		typ      rclonefs.EntryType
+		dirty    bool
+		item     bool
+		presnap  string
+		transfer string // last transfer record of the path
+		gap      string
+		wantSnap string
+	}{
+		{"dirty object", rclonefs.EntryObject, true, true, "", "", "", "fp-base"},
+		{"clean object", rclonefs.EntryObject, false, true, "", "", "", ""},
+		{"directory", rclonefs.EntryDirectory, true, true, "", "", "", ""},
+		{"no item", rclonefs.EntryObject, false, false, "", "", "", ""},
+		{"existing snapshot kept", rclonefs.EntryObject, true, true, "fp-older", "", "", "fp-older"},
+		{"transfer matches the item", rclonefs.EntryObject, true, true, "", "fp-base", "", "fp-base"},
+		// The item and the transfer record legitimately differ without an
+		// upload in flight: these must still be snapshotted.
+		{"collaborative: item moved to the remote version, record is ours", rclonefs.EntryObject, true, true, "", "fp-ours", "", "fp-base"},
+		{"rename over an existing path", rclonefs.EntryObject, true, true, "", "fp-overwritten", "", "fp-base"},
+		{"after a remote-newer winner was opened", rclonefs.EntryObject, true, true, "", "fp-winner-download", "", "fp-base"},
+		// Put returned, rclone has not cleared Dirty: the item still has the
+		// old fingerprint, the transfer record the uploaded one.
+		{"upload gap", rclonefs.EntryObject, true, true, "", "fp-uploaded", fresh, ""},
+		{"upload gap over: item caught up", rclonefs.EntryObject, true, true, "", "fp-base", fresh, "fp-base"},
+		{"upload gap expired", rclonefs.EntryObject, true, true, "", "fp-uploaded", expired, "fp-base"},
+		{"upload gap, item already clean", rclonefs.EntryObject, false, true, "", "fp-uploaded", fresh, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newGuardEnv(t)
+			if tt.item {
+				e.item(t, "d/a.txt", "fp-base", tt.dirty)
+			}
+			if tt.presnap != "" {
+				e.g.snaps.put("d/a.txt", tt.presnap)
+			}
+			if tt.transfer != "" {
+				e.g.transfers.put("d/a.txt", tt.transfer)
+			}
+			switch tt.gap {
+			case fresh:
+				e.g.gaps.set("d/a.txt")
+			case expired:
+				e.g.gaps.set("d/a.txt")
+				e.g.gaps.now = func() time.Time { return time.Now().Add(2 * gapTTL) }
+			}
+			e.g.snapshotChanged("d/a.txt", tt.typ)
+			if !tt.dirty && e.g.gaps.active("d/a.txt") {
+				t.Error("marker kept for a clean item")
+			}
+			got, _ := e.g.snaps.get("d/a.txt")
+			if got != tt.wantSnap {
+				t.Errorf("snapshot = %q, want %q", got, tt.wantSnap)
+			}
+		})
+	}
+	t.Run("cache not attached", func(t *testing.T) {
+		g := NewGuardFs(context.Background(), newFakeDriveFs())
+		g.snapshotChanged("a", rclonefs.EntryObject) // must not panic
+		if g.snaps.size() != 0 {
+			t.Error("snapshot taken without a cache")
+		}
+	})
+}
+
+// TestGuard_PollNotificationSnapshots: a change reported by the remote's own
+// ChangeNotify (the Drive poll) takes the snapshot, then reaches the VFS.
+func TestGuard_PollNotificationSnapshots(t *testing.T) {
+	n := &notifyingFake{fakeDriveFs: newFakeDriveFs()}
+	g := NewGuardFs(context.Background(), n)
+	meta := t.TempDir()
+	g.cache.Store(&guardCache{probe: cacheprobe.New(meta), dataRoot: t.TempDir()})
+	e := &guardEnv{g: g, meta: meta}
+	e.item(t, "a.txt", "fp-base", true)
+	var snapAtVFS string
+	g.Features().ChangeNotify(context.Background(), func(p string, _ rclonefs.EntryType) {
+		snapAtVFS, _ = g.snaps.get(p) // the snapshot must exist before the VFS hears of it
+	}, make(chan time.Duration))
+	n.fn("a.txt", rclonefs.EntryObject)
+	if snapAtVFS != "fp-base" {
+		t.Errorf("snapshot when the VFS was told = %q, want fp-base", snapAtVFS)
+	}
+}
+
+// putHookFs runs after is called after every Put reached the remote.
+type putHookFs struct {
+	*fakeDriveFs
+	after func()
+}
+
+func (h *putHookFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, opts ...rclonefs.OpenOption) (rclonefs.Object, error) {
+	o, err := h.fakeDriveFs.Put(ctx, in, src, opts...)
+	h.after()
+	return o, err
+}
+
+// TestGuard_UploadWindows: a notification for a dirty path that arrives right
+// after the remote Put returned (before the upload is recorded), or right
+// after the upload returned (rclone has not cleared Dirty), leaves no
+// snapshot behind, so the next edit does not conflict with our own upload.
+func TestGuard_UploadWindows(t *testing.T) {
+	h := &putHookFs{fakeDriveFs: newFakeDriveFs()}
+	g := NewGuardFs(context.Background(), h)
+	e := &guardEnv{g: g, f: h.fakeDriveFs, data: t.TempDir(), meta: t.TempDir()}
+	g.cache.Store(&guardCache{probe: cacheprobe.New(e.meta), dataRoot: e.data})
+	e.item(t, "new.txt", "fp-old", true)
+	g.transfers.put("new.txt", "fp-old")
+	var inWindow string
+	h.after = func() {
+		g.snapshotChanged("new.txt", rclonefs.EntryObject) // before recordTransfer
+		inWindow, _ = g.snaps.get("new.txt")
+	}
+	if _, err := g.Put(context.Background(), strings.NewReader(localEdit), localSrc("new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if inWindow != "fp-old" {
+		t.Fatalf("the test did not exercise the window: snapshot inside Put = %q", inWindow)
+	}
+	if got, ok := g.snaps.get("new.txt"); ok {
+		t.Errorf("snapshot %q survived the upload", got)
+	}
+	// After the upload, rclone still shows Dirty with the old fingerprint.
+	g.snapshotChanged("new.txt", rclonefs.EntryObject)
+	if got, ok := g.snaps.get("new.txt"); ok {
+		t.Errorf("snapshot %q taken in the gap after the upload", got)
 	}
 }

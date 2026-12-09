@@ -18,6 +18,14 @@ import (
 	rclonefs "github.com/rclone/rclone/fs"
 )
 
+// TestVfsOptions_NoHandleCaching pins the #288 mitigation: a grace period
+// after the last close lets an atomic save race the old item's late close.
+func TestVfsOptions_NoHandleCaching(t *testing.T) {
+	if got := vfsOptions(Spec{}).HandleCaching; got != 0 {
+		t.Errorf("HandleCaching = %v, want 0", time.Duration(got))
+	}
+}
+
 func requireFUSE(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {

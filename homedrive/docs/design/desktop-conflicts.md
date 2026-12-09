@@ -166,7 +166,7 @@ Shared packages are used, not changed: `internal/oldsuffix` and `store.Auditor`
 The base of an upload of path `P` is resolved in this order:
 
 1. **Snapshot** (in memory): the base GuardFs saved when it intercepted an
-   operation that makes rclone overwrite the item's fingerprint (see below).
+   operation or notification that precedes rclone overwriting the item's fingerprint (see below).
    Cleared when an upload of `P` succeeds. At most 1,024 entries.
 2. **rclone's item fingerprint**, `Fingerprint` in `<pathMeta>/<P>`, read through
    `cacheprobe` (extended with `Fingerprint` and `Dirty`; `pathMeta` from
@@ -216,11 +216,31 @@ Why each step exists (verified unless marked):
   `storeFn` before it clears `Dirty` (item.go ~674-682), so a snapshot taken
   there would outlive the upload and become a wrong base for the next edit. The
   new mtime is in the cache file and reaches Drive with the upload.
-- **Remaining loss of the base (*inferred*).** If a dirty file is re-opened after
-  the VFS listed a newer remote, `item.o` becomes the newer object; a later touch
-  recomputes the base from it at file.go:462, before GuardFs sees anything. The
-  conflict is then missed. It needs a re-open, a remote change and a touch in one
-  write-back window. Snapshots are also lost on restart. C5 measured both (section 14): the re-open plus touch loss is real (#287), and a restart is covered by the item metadata.
+- **Re-open plus touch (#287).** If a dirty file is re-opened with I/O after the
+  VFS listed a newer remote, `item.o` becomes the newer object (`_checkObject`);
+  a later touch recomputes the item's fingerprint from it
+  (`File.SetModTime` -> `Item.setModTime` -> `_updateFingerprint`, before GuardFs
+  sees anything), and the remote's version would become the base. `_updateFingerprint`
+  has two other callers: the end of a successful upload (correct) and
+  `Item.rename` (the M2 snapshot above). Write and truncate never call it, so
+  they keep the base (tests: `TestGuardRealVFS_AfterRelist`). **Fix:** GuardFs
+  sees the remote change before the VFS re-lists. On a change notification for an
+  object (from the Drive poll or `InjectChange`) it reads the item metadata of
+  that path (one small file read; nothing for a directory notification or
+  before the cache is attached), and if the item is `Dirty` and has no snapshot
+  yet, it saves the base of `baseOf` as the snapshot. It skips the path only
+  while an upload of it has just returned and rclone has not yet finished with
+  the item (`_store` rewrites the fingerprint, then clears `Dirty`): a marker set
+  when the upload returns ends when the item fingerprint equals the transfer
+  record, when the item is clean, or after 5 s (at most 256 markers). Without
+  it, a snapshot of the old fingerprint would make the next edit conflict with
+  homedrive's own upload. The snapshot ends with the
+  upload, like the rename one, and shares its 1,024-entry bound. **Residual
+  loss:** a re-list that is not preceded by a notification (the Drive poll is
+  failing, or `--dir-cache-time` expires first), then re-open with I/O, then a
+  touch, still loses the base; so does a restart between the re-open and the
+  upload when the touch has already saved the item metadata. Snapshots
+  themselves are lost on restart; the item metadata covers that (section 14).
 
 **Deviation from #179 (needs the maintainer's agreement, principal decision 3).**
 AC 1 asks for a store journal written on download with `remote_id`. This design
@@ -614,9 +634,11 @@ frozen when listed. No live Drive and no FUSE mount.
   calls `Cache.SetModTime`, `Item.setModTime`, then `_updateFingerprint()`,
   which reads `item.o`; a re-open with I/O after a re-list sets `item.o` to the
   re-listed object (`_checkObject`), so the base becomes the remote's and the
-  conflict is missed. `TestGuardRealVFS_TouchAfterRelist` reproduces it (with a
-  one-byte read; without I/O the open is lazy and never reaches the item) and
-  is skipped as a known failure until #287 fixes it.
+  conflict is missed. `TestGuardRealVFS_AfterRelist` reproduces it for a touch
+  (with a one-byte read; without I/O the open is lazy and never reaches the
+  item); a write and a truncate after the re-open keep the base. Fixed in #287
+  by the snapshot at the change notification (6.3); the residual cases are
+  listed there.
 - **Touch of a dirty file:** the remote mtime is unchanged by the touch; the
   touch time travels with the upload and decides `newer_wins`.
 - **Restart:** a dirty item survives `VFS.Shutdown` and a new `vfs.New`; with
@@ -632,7 +654,14 @@ cache file at `P` from the old remote object and saves the old item's metadata
 over the renamed one's (the dirty flag reads false for a moment). The upload
 then carries the old file's mtime, so `newer_wins` can pick the remote over a
 fresh save. The tests wait out the handle-caching window before the rename to
-test the guard rather than this rclone race. Not fixed here.
+test the guard rather than this rclone race. Fixed in #288 by setting
+`HandleCaching = 0` in `vfsOptions`: no old item outlives its last close, so
+nothing closes over a renamed file. The metadata on disk stayed `Dirty=false`
+from that late close until the upload, so a crash in the window dropped the
+edit (measured: `TestGuardRealVFS_AtomicSaveCrashWindow` failed before the
+change). Cost, measured on x86: a cached open+read+close goes from 74 us to
+370 us; the cached ranges stay in the item metadata, so nothing is
+downloaded again.
 
 Not measured: behaviour under clock skew for the "no base" rule (not in #248's
 list; the rule compares the remote mtime with the cache file's mtime plus one
