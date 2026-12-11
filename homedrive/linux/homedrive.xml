@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MIME types for the Google link files that `homedrive mount` shows in the
+  desktop mount (#302, #305): <name>.gdoc.html and friends. Each is still an
+  HTML redirect page, so every type is a subclass of text/html and the
+  default application for text/html (the browser) opens it. The types only
+  give file managers a distinct icon per kind of Google file.
+
+  The glob weight must stay above 80: shared-mime-info declares *.html for
+  text/html at weight 80, and a lower weight loses to it.
+-->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-homedrive-gdoc">
+    <comment>Google Docs document (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="x-office-document"/>
+    <glob pattern="*.gdoc.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-gsheet">
+    <comment>Google Sheets spreadsheet (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="x-office-spreadsheet"/>
+    <glob pattern="*.gsheet.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-gslides">
+    <comment>Google Slides presentation (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="x-office-presentation"/>
+    <glob pattern="*.gslides.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-gdraw">
+    <comment>Google Drawings drawing (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="x-office-drawing"/>
+    <glob pattern="*.gdraw.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-gform">
+    <comment>Google Forms form (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="text-html"/>
+    <glob pattern="*.gform.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-gsite">
+    <comment>Google Sites site (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="text-html"/>
+    <glob pattern="*.gsite.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-gmap">
+    <comment>Google My Maps map (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="text-html"/>
+    <glob pattern="*.gmap.html" weight="90"/>
+  </mime-type>
+  <mime-type type="application/x-homedrive-glink">
+    <comment>Google Drive file (link)</comment>
+    <sub-class-of type="text/html"/>
+    <generic-icon name="text-html"/>
+    <glob pattern="*.glink.html" weight="90"/>
+  </mime-type>
+</mime-info>
