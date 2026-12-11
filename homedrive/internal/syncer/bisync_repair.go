@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // ---------------------------------------------------------------------------
@@ -62,13 +61,8 @@ func (b *Bisync) runChainRepair(ctx context.Context, dryRun, markDone bool) (Rep
 	}
 
 	deps := RepairDeps{
-		Matcher: b.cfg.Matcher,
-		RenameLocal: func(oldPath, newPath string) error {
-			return os.Rename(
-				filepath.Join(b.cfg.LocalRoot, filepath.FromSlash(oldPath)),
-				filepath.Join(b.cfg.LocalRoot, filepath.FromSlash(newPath)),
-			)
-		},
+		Matcher:     b.cfg.Matcher,
+		RenameLocal: b.renameLocal,
 		RenameRemote: func(ctx context.Context, oldPath, newPath string) error {
 			return b.remote.MoveFile(ctx, oldPath, newPath)
 		},
@@ -95,4 +89,19 @@ func (b *Bisync) runChainRepair(ctx context.Context, dryRun, markDone bool) (Rep
 		b.log.Error("chain repair: failed to persist completion marker, will retry next pass", "error", err)
 	}
 	return report, nil
+}
+
+// renameLocal renames a local chain link, refusing paths that are or go
+// through a symlink (issue #166). The refusal is logged once, by
+// RepairChains' "chain repair failed" ERROR, which carries the error.
+func (b *Bisync) renameLocal(oldPath, newPath string) error {
+	from, err := localPathFor(b.cfg.LocalRoot, oldPath)
+	if err != nil {
+		return err
+	}
+	to, err := localPathFor(b.cfg.LocalRoot, newPath)
+	if err != nil {
+		return err
+	}
+	return os.Rename(from, to)
 }

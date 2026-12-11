@@ -210,6 +210,21 @@ func WithSymlinkTracker(t *SymlinkTracker) Option {
 // the deletion propagates as for any file); they and regular files drop
 // the path from the tracker.
 func (s *Syncer) skipSymlinkEvent(logger *slog.Logger, ev Event) bool {
+	if link, ok := symlinkedAncestorPath(s.cfg.LocalRoot, ev.Path); ok {
+		// Below a symlinked directory (issue #166): every op type is
+		// refused, a remove included (it would delete the Drive copy that
+		// bisync keeps under links). The watcher does not watch through
+		// links, so this is a stale or forged event. The link is reported
+		// once through the tracker, not once per event.
+		_, reason, raw := classifyLink(s.cfg.LocalRoot, filepath.Join(s.cfg.LocalRoot, filepath.FromSlash(link)))
+		if reason == "" {
+			reason = LinkUnresolved
+		}
+		s.links.Report(link, reason, raw)
+		logger.Debug("refused: path goes through a symlink in local_root",
+			"origin", "local", "link", link)
+		return true
+	}
 	if ev.Op != OpCreate && ev.Op != OpWrite {
 		s.links.Clear(ev.Path)
 		return false

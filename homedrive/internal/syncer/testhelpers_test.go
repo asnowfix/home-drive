@@ -282,3 +282,41 @@ func newTestBisync(
 
 	return bisync, forceCh, remote, journal, mqtt, audit
 }
+
+// escapeFixture builds base/root (holding link -> ../outside, plus a real
+// file) and base/outside (holding victim.txt). It returns both directories.
+func escapeFixture(t *testing.T) (root, outside string) {
+	t.Helper()
+	skipIfNoSymlinks(t)
+	base := t.TempDir()
+	root = filepath.Join(base, "root")
+	outside = filepath.Join(base, "outside")
+	for _, d := range []string{root, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	createLocalFile(t, base, "outside/victim.txt", deleteT0)
+	createLocalFile(t, base, "root/real.txt", deleteT0)
+	if err := os.Symlink("../outside", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	return root, outside
+}
+
+// assertOutsideUntouched fails when anything was written into, or removed
+// from, the directory a link points at.
+func assertOutsideUntouched(t *testing.T, outside string) {
+	t.Helper()
+	ents, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 || ents[0].Name() != "victim.txt" {
+		names := make([]string, 0, len(ents))
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		t.Errorf("outside dir = %v, want only victim.txt (a Drive write or delete went through the link)", names)
+	}
+}

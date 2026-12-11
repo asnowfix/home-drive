@@ -81,7 +81,13 @@ func (p *Puller) folderGoneOnDrive(ctx context.Context, relPath string) bool {
 func (p *Puller) removeSyncedFile(
 	ctx context.Context, e JournalEntry, start time.Time, dryRun bool,
 ) (gone bool, err error) {
-	localPath := filepath.Join(p.cfg.LocalRoot, filepath.FromSlash(e.Path))
+	// Never through a symlinked ancestor (issue #166): Lstat of the full
+	// path would follow a link in a middle component.
+	localPath, err := localPathFor(p.cfg.LocalRoot, e.Path)
+	if err != nil {
+		logThroughSymlink(p.log, "pull_delete", e.Path, err)
+		return false, nil
+	}
 	info, err := os.Lstat(localPath)
 	switch {
 	case os.IsNotExist(err):

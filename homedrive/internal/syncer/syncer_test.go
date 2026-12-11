@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -479,14 +480,18 @@ func TestSyncer_FileCreate_SourceAndRemoteDir(t *testing.T) {
 		wantSrc string
 		wantDir string
 	}{
-		{"Nested", "docs/sub/hello.txt", "/root/docs/sub/hello.txt", "docs/sub"},
-		{"TopLevel", "hello.txt", "/root/hello.txt", ""},
+		{"Nested", "docs/sub/hello.txt", "docs/sub/hello.txt", "docs/sub"},
+		{"TopLevel", "hello.txt", "hello.txt", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := newMockRemoteFS()
 			cfg := DefaultConfig()
-			cfg.LocalRoot = "/root"
+			// A root that does not exist (an unsearchable one such as /root
+			// would make the symlink guard refuse the path).
+			root := filepath.Join(t.TempDir(), "root")
+			cfg.LocalRoot = root
+			tc.wantSrc = filepath.Join(root, filepath.FromSlash(tc.wantSrc))
 			s := New(cfg, remote, newMockStore(), newMockAuditLogger(),
 				newMockPublisher(), newDiscardLogger(), WithSleepFunc(noSleep))
 

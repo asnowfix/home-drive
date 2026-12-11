@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5" //nolint:gosec // Drive reports MD5; used for equality, not security.
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,7 +62,16 @@ func (p *Puller) adoptIdenticalRemote(ctx context.Context, ch Change, journal Jo
 	if journal.RemoteMD5 != "" || !journal.LocalMtime.IsZero() || ch.Object.MD5 == "" {
 		return false, nil
 	}
-	localPath := filepath.Join(p.cfg.LocalRoot, ch.Path)
+	localPath, err := localPathFor(p.cfg.LocalRoot, ch.Path)
+	if err != nil {
+		// Never read through a symlink (issue #166): the error goes up to
+		// PollOnce, which logs the refusal once via logThroughSymlink. An
+		// unsafe path is left to the normal detection.
+		if errors.Is(err, ErrThroughSymlink) {
+			return false, err
+		}
+		return false, nil
+	}
 	info, err := os.Stat(localPath)
 	if err != nil || info.IsDir() {
 		// Not comparable: fall back to the normal detection.

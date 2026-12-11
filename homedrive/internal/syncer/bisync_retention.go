@@ -5,8 +5,8 @@ package syncer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/store"
 )
@@ -62,7 +62,15 @@ func (b *Bisync) pruneDeps() store.PruneDeps {
 			return b.journal.Delete(p)
 		},
 		RemoveLocal: func(relPath string) error {
-			err := os.Remove(filepath.Join(b.cfg.LocalRoot, filepath.FromSlash(relPath)))
+			localPath, err := localPathFor(b.cfg.LocalRoot, relPath)
+			if err != nil {
+				// Never remove through a symlink (issue #166). The error
+				// makes evict keep the journal entry, skip the audit and
+				// MQTT prune (nothing was pruned) and log the failure at
+				// ERROR itself.
+				return fmt.Errorf("retention GC of %s: %w", relPath, err)
+			}
+			err = os.Remove(localPath)
 			if err != nil && os.IsNotExist(err) {
 				return nil
 			}
