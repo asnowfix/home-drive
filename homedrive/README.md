@@ -93,6 +93,11 @@ scp dist/homedrive user@pi:/usr/local/bin/
 # (see linux/ directory for packaging files)
 ```
 
+### Desktop mode (optional)
+
+`homedrive mount` mounts Drive on `~/HomeDrive`. The `.deb` ships a systemd
+user unit for it, disabled by default; see `docs/desktop-mount.md`.
+
 ### Nautilus integration (desktop mode, optional)
 
 Emblems and Pin / Unpin for the `homedrive mount` desktop mount ship as a

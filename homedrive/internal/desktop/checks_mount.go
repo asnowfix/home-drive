@@ -38,7 +38,7 @@ func CheckMountPoint(path string, isMount isMountFunc) error {
 		return nil
 	case errors.Is(err, syscall.ENOTCONN):
 		return fmt.Errorf("%w: %q is a stale FUSE mount (transport endpoint is not connected); "+
-			"run `fusermount3 -u -z %s` first", ErrMountPointMounted, path, path)
+			"run `fusermount3 -u -z %s` first: %w", ErrMountPointMounted, path, path, err)
 	case err != nil:
 		return fmt.Errorf("desktop: stat mount point %q: %w", path, err)
 	case !fi.IsDir():
@@ -59,6 +59,33 @@ func CheckMountPoint(path string, isMount isMountFunc) error {
 		return fmt.Errorf("%w: %q holds %d entries; refusing to mount over content", ErrMountPointNotEmpty, path, len(entries))
 	}
 	return nil
+}
+
+// checkMountPointRecovering runs CheckMountPoint and, when it fails on a
+// stale (ENOTCONN) mount, tries RecoverStale once and checks again. Every
+// other outcome returns the original error.
+//
+// check is CheckMountPoint; tests substitute it to simulate ENOTCONN, which
+// otherwise needs a real dead FUSE mount.
+func checkMountPointRecovering(path string, deps *Deps, check func(string, isMountFunc) error) error {
+	err := check(path, deps.IsMount)
+	if err == nil || !errors.Is(err, syscall.ENOTCONN) {
+		return err
+	}
+	recoverFn := deps.RecoverStale
+	if recoverFn == nil {
+		recoverFn = recoverStale
+	}
+	done, rerr := recoverFn(path)
+	if rerr != nil {
+		deps.Log.Warn("stale FUSE mount recovery failed", "op", "startup", "path", path, "error", rerr)
+		return err
+	}
+	if !done {
+		return err
+	}
+	deps.Log.Warn("recovered a stale FUSE mount left by a dead process", "op", "startup", "path", path)
+	return check(path, deps.IsMount)
 }
 
 // deviceDiffersFromParent is the default isMount: a directory whose st_dev

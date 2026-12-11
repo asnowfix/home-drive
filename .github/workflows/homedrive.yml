@@ -85,10 +85,10 @@ jobs:
 
       - name: Verify desktop-only rclone imports stay in desktop code
         run: |
-          # vfs, cmd/* (mountlib, mount2) and fs/rc are desktop-mode packages:
+          # vfs, cmd/* (mountlib, mount2), fs/rc and fs/hash are desktop-mode packages:
           # only homedrive/internal/desktop/ and homedrive/cmd/homedrive/mount*.go
           # may import them (design: docs/design/desktop-mode.md section 6).
-          imports=$(grep -rnE '"github.com/rclone/rclone/(vfs|vfs/[^"]*|cmd/[^"]*|fs/rc[^"]*)"' homedrive/ --include='*.go' \
+          imports=$(grep -rnE '"github.com/rclone/rclone/(vfs|vfs/[^"]*|cmd/[^"]*|fs/rc[^"]*|fs/hash)"' homedrive/ --include='*.go' \
             | grep -v '^homedrive/internal/desktop/' \
             | grep -v '^homedrive/cmd/homedrive/mount[^/]*\.go:' || true)
           if [ -n "$imports" ]; then

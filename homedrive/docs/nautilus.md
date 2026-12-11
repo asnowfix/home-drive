@@ -16,6 +16,9 @@ sudo apt install ./homedrive-nautilus_<version>_<arch>.deb   # pulls python3-nau
 nautilus -q                                                  # restart Files to load it
 ```
 
+Remove any copy installed for one user first ([Uninstall a copy for one
+user](#uninstall-a-copy-for-one-user)): it takes precedence over the package.
+
 The package depends on `homedrive` and `python3-nautilus` and recommends
 `libnotify-bin` (pin refusals are shown with `notify-send`). Layout:
 
@@ -50,9 +53,24 @@ in `~/.config/environment.d/homedrive.conf`, which does not expand `~`; then
 log in again), and run
 `nautilus -q`.
 
-Whether Nautilus (GTK 4) searches `~/.local/share/icons` for emblems is not
-verified (design A3). If an emblem is missing, copy the SVGs to
-`~/.icons/hicolor/scalable/emblems/` instead, or install the package.
+GTK 4 searches `~/.local/share/icons` before `/usr/share/icons` (seen on
+GNOME 50, 2026-12-11; design A3), so these emblems win over the packaged ones.
+
+### Uninstall a copy for one user
+
+```bash
+rm -f ~/.local/share/nautilus-python/extensions/homedrive_nautilus.py
+rm -rf ~/.local/share/homedrive/nautilus
+rm -f ~/.local/share/icons/hicolor/scalable/emblems/emblem-homedrive-*.svg
+rm -f ~/.local/share/icons/hicolor/icon-theme.cache        # stale after the line above; GTK scans without it
+nautilus -q
+```
+
+Also drop `HOMEDRIVE_NAUTILUS_LIB` from `~/.config/environment.d/` if you set it
+there. Do not skip the icon cache: if `gtk-update-icon-cache` ever ran on that
+folder, its cache still lists the deleted emblems. GTK then looks for them in
+your home folder, finds no file and draws a grey placeholder triangle instead
+of the emblem, even with the package installed.
 
 ## Package dependency
 
@@ -149,4 +167,5 @@ land in #219 to #221.
 ### Clean up
 
 Stop the instance, unmount, `rclone purge` the scratch Drive folder, remove
-the scratch directories, and uninstall the extension if it was a test copy.
+the scratch directories, and uninstall the extension if it was a test copy
+([Uninstall a copy for one user](#uninstall-a-copy-for-one-user)).

@@ -216,12 +216,15 @@ and `go-fuse` is actively maintained. **Caveat:** the trial exercised `cmd/mount
 not `mount2`. Phase D1's first deliverable is the same measurement matrix on
 `mount2`, and falling back to `cmd/mount` costs one import line.
 
-**D1 finding (fuse3 3.18.2, Ubuntu 26.04):** `mount2` (go-fuse v2.11.0) cannot mount
-as a normal user on this host: go-fuse hands `fusermount3` a unixgram socketpair
-and fusermount3 answers `file descriptor 3 is not a socket, can't send fuse fd`
-(a SOCK_STREAM socketpair is accepted). The matrix on `mount2` therefore needs
-either a go-fuse fix or a fuse3 package that accepts the datagram socket; falling
-back to `cmd/mount` (bazil, one import line) is the alternative the design already names.
+**D1 finding (fuse3 3.18.2, Ubuntu 26.04), corrected:** `mount2` (go-fuse v2.11.0)
+first failed to mount with `file descriptor 3 is not a socket, can't send fuse fd`.
+This was first blamed on go-fuse and fuse3. It is not a go-fuse or fuse3 defect:
+Ubuntu's AppArmor user-namespace restriction (the enforcing `fusermount3` profile)
+denies the FUSE control socket when the **parent process is confined**, for example
+the snap-packaged `go` under `go test` or `go run`. An unconfined parent (a login
+shell, a desktop session, a systemd user unit) mounts fine, so `mount2` stays the
+choice. See #184 and `homedrive/docs/dev-environment.md`, "FUSE tests and the snap
+go command".
 
 ## 6. rclone allow-list (accepted with O1)
 
@@ -344,9 +347,14 @@ homedrive mount (desktop mode of the single binary, started by the graphical ses
                           │
                           ▼
                      desktop.GuardFs  (homedrive's fs.Fs wrapper)
-                       - short remote timeouts: EIO instead of minute-long hangs
                        - conflict check before Update/Put (newer_wins, .old.<N>)
-                       - events to MQTT + audit log + store journal
+                       - IssueTable (last failed transfer per path), change-feed
+                         tee, deletion records, .Trash-* guard at the root
+                       - conflict events: audit log now, MQTT in D5 (no store journal)
+                          │ g.remote
+                          ▼
+                     boundedFs  (D2: per-call deadline, breaker, reachability;
+                                 desktop-guardfs.md)
                           │
                           ▼
                      backend/drive fs.Fs (rclone.conf via configfile)
@@ -435,10 +443,56 @@ connectivity probe and no queueing of metadata operations:
 - Reads of cached content are served by the VFS as usual.
 - Any operation that needs Drive while it is unreachable (read of uncached
   content, listing an uncached directory, `mkdir`, rename, delete) returns
-  **`EIO`**. The trial showed rclone blocking 150 to 543 s instead, so desktop
-  mode bounds remote calls with short timeouts and low retry counts (applied in
-  `GuardFs` or via rclone's `--contimeout`/`--timeout`/`--low-level-retries`
-  equivalents) so the error comes back in seconds, not minutes.
+  **`EIO`**. The trial showed rclone blocking 150 to 543 s instead, even with
+  `--contimeout 5s --timeout 20s`. The bound is applied in `GuardFs`
+  (`boundedFs`, desktop-guardfs.md), because the time goes into the Drive
+  pacer's escalating shared sleep and the OAuth refresh loop, which ignore
+  deadlines; rclone options alone cannot bound them. The options are set too
+  (below). An operation returns `EIO` within `remote.call_timeout` (5 s by
+  default), and at once while Drive stays unreachable (see "Reachability").
+  Bounds are per class: metadata calls get `call_timeout` for the whole call; a
+  listing gets it to the first page and between pages, so a large folder is
+  not cut while pages keep arriving; a download gets it until the first byte;
+  an upload has no total deadline (nobody waits on it: the write-back queue
+  uploads it) and, while Drive is unreachable, fails at once except for one lookup
+  probe per 5 s. A download that stalls
+  after its first byte takes about 30 s (`idle_timeout`) plus 55 s (rclone's
+  downloader retry) to fail *(inferred from rclone's code, not measured)*.
+  **`EIO` on a mutation (mkdir, rename, delete) does not prove it was not
+  applied**: a request sent before the deadline can still take effect on Drive.
+  The bounds are `desktop.yaml` keys (the `remote` key is either the remote
+  string or a mapping):
+
+  ```yaml
+  remote:
+    name: "gdrive:"       # default; the plain form `remote: gdrive:` still works
+    call_timeout: 5s      # one metadata call; 0 disables, else 1s to 120s
+    idle_timeout: 30s     # stalled connection (rclone Timeout); >= call_timeout
+  ```
+
+  Desktop mode also sets rclone `ConnectTimeout` 5 s, `Timeout` to
+  `idle_timeout` and `LowLevelRetries` 3 (`prepareRclone`; NAS mode keeps
+  rclone's defaults). `remote.call_timeout: 0` removes the deadlines, but the
+  breaker below still runs.
+- **Reachability and the breaker.** One timeout per call would still make a
+  file manager wait `call_timeout` for every call. `boundedFs` therefore keeps a
+  small breaker: a network-class failure (refused or timed-out connection, DNS
+  failure, dropped connection) or a timeout marks Drive unreachable, and later
+  calls fail at once with `EIO`, except one probe per 5 s (a real user or
+  write-back call, never synthetic traffic: an idle mount sends nothing). Any
+  successful answer closes it. A timeout does not open it if a call succeeded
+  within the last `call_timeout`, so a throttled Drive is not reported as an
+  outage. A Google API error (403, 404, an `invalid_grant`) counts as
+  reachable. This bends the earlier "no connectivity probe" rule: the breaker is
+  the memory of the last result, not a monitor. The state is `drive.reachable`
+  in `GET /v1/mount` (`null` until the first call; `last_ok` and `last_error`
+  are UTC times), a `mount` record in the change feed on each change, and one
+  INFO log line (`op=drive_reachable`). Abandoned calls are capped at 16 alive
+  at once. Rename and copy refuse a destination whose lookup just timed out
+  (the VFS ignores that error and would create a duplicate).
+- **Failed transfers** are kept per path, last failure only, in a table of 1,000
+  paths (`IssueTable`, served as `issue` in `POST /v1/status`). An open refused
+  because Drive is unreachable is not recorded.
 - Writes to already-open or cached files may still be queued as dirty uploads by
   the VFS; they are uploaded when Drive is reachable again and go through the
   conflict check of section 8.5, which closes the trial's "offline edit
@@ -446,22 +500,52 @@ connectivity probe and no queueing of metadata operations:
 
 ### 8.5 Conflicts: newer_wins and `.old.<N>`
 
-Same policy and naming as NAS mode (PLAN.md §11), reusing `internal/oldsuffix`
-and the store journal:
+Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
+#179, epic #243). What was built:
 
-- On download, the journal records `{path, remote_id, remote_mtime, remote_md5}`.
-- Before the VFS uploads a dirty file (`GuardFs` `Put`/`Object.Update`),
-  `GuardFs` stats the remote. If its mtime/MD5 differ from the journal, it is a
-  conflict:
-  - local newer: server-side move the remote to `<path>.old.<N>` on Drive, then
-    upload (loser kept on the remote side, as in NAS mode);
-  - remote newer: upload the local content as `<path>.old.<N>` on Drive instead,
-    and let the VFS re-fetch the remote version. Both versions are then on Drive
-    and visible in the mount (desktop mode has no separate "local side": the cache
-    is not a sync root).
-- Emits `conflict.detected` / `conflict.resolved` like NAS mode.
+- Same policy and naming as NAS mode (PLAN.md §11), reusing `internal/oldsuffix`.
+- `GuardFs` (`internal/desktop/guardfs.go`) wraps the Drive `fs.Fs` handed to
+  `vfs.New`, because rclone has no pre-upload hook: a dirty item is uploaded by
+  `Item._store` through `operations.Copy` on that `fs.Fs`. `GuardFs.Put` and
+  `guardObject.Update` run the conflict check, then upload.
+- The version the local edit started from (the "base") comes from rclone's own
+  per-item cache metadata (`vfsMeta`, read through `cacheprobe`), plus two
+  bounded in-memory tables: a snapshot kept when a dirty file is renamed, and
+  the last version transferred. There is no fingerprint journal in the store.
+  With no base, the remote counts as changed only if it is more than one second
+  newer than the local write.
+- A conflict exists only when both sides changed. Content equal on both sides
+  is not one, nor is a remote touch that leaves the MD5 alone:
+  - local newer: server-side copy of the remote to `<path>.old.<N>` on Drive,
+    then update `<path>` in place by its Drive ID (`<path>` keeps its ID,
+    shares and revisions);
+  - remote newer: upload the local content as `<path>.old.<N>` on Drive, hand
+    the VFS a rebased object so the write-back finishes, and tell the VFS the
+    directory changed so it fetches the winner (measured: served within about
+    10 ms of the resolution on a local-backend remote; a Drive remote adds its
+    listing and download round trips);
+  - remote deleted or renamed while edited: the edit is kept as a new file at
+    `<path>` (NAS mode's delete-vs-modify).
+- No conflict chains: a file that is itself a `.old.<N>` copy (any prefix
+  reached by trimming suffixes exists in the cache or on Drive) is never
+  checked; `<N>` is free on Drive, in the cache and among resolutions in flight.
+- A touch of a dirty file does not stamp the remote (it would give the winner
+  the touch time); the new mtime travels with the upload.
+- Google Docs pass through unchanged (Drive refuses to update them).
+- `conflict.detected` / `conflict.resolved` events use the `syncer.Publisher`
+  method set; desktop mode wires no publisher until D5 (#180), so for now they
+  are logged (slog) and written to `<state_dir>/audit.jsonl`.
 
-This replaces rclone's silent "keep local, overwrite remote".
+This replaces rclone's silent "keep local, overwrite remote". Measured limits
+(desktop-conflicts.md section 14): a dirty file
+that the VFS re-lists without a Drive change notification (the Drive poll is
+failing, or the directory listing expired first), is then re-opened with I/O and
+touched, loses its base and the conflict is missed (#287); and a restart loses
+the snapshot and transfer tables (the item metadata still gives the base).
+
+Pending the maintainer's agreement (desktop-conflicts.md section 14, questions
+1 and 3): reading the base from rclone's item metadata instead of a fingerprint
+journal in `internal/store`, and the "no base" mtime rule.
 
 ### 8.6 Observability
 
@@ -484,8 +568,8 @@ This replaces rclone's silent "keep local, overwrite remote".
 | Package | Desktop mode |
 |---|---|
 | `internal/rcloneclient` | **Reused** for building the Drive `fs.Fs` from `rclone.conf`, OAuth health and `Quota`. Its `RemoteFS` interface is not what the VFS needs (the VFS takes an `fs.Fs`), so `GuardFs` wraps the raw `fs.Fs`, and `rcloneclient` exposes a constructor for it. |
-| `internal/store` | **Reused**: journal of remote fingerprints for conflict detection, pins, `.old.<N>` index, auditor. |
-| `internal/oldsuffix` | **Reused** as is. |
+| `internal/store` | **Partly reused**: the auditor (conflict lines in `audit.jsonl`). No fingerprint journal and no `.old.<N>` index: the base comes from rclone's item metadata and `<N>` from the Drive listing (section 8.5). |
+| `internal/oldsuffix` | **Reused** as is (`.old.<N>` format, `NextOldN`, the copy rule). |
 | `internal/mqtt` | **Reused** (publisher, HA discovery, LWT), new entity set. |
 | `internal/http` | **Reused** (server, metrics), new handlers. |
 | `internal/config` | Partly: a new `desktop` section or file. |
@@ -510,13 +594,26 @@ This replaces rclone's silent "keep local, overwrite remote".
   copy whose master is on Drive, so `internal/trash` is **not** used for the
   cache. A delete through the mount deletes on Drive, and rclone's Drive
   backend sends it to the **Drive trash** (`use_trash`, default true): that is
-  the recovery path, and desktop mode must keep that default. Unverified and to
-  be measured in D1: what GNOME Files' "Move to Trash" does on a FUSE mount.
-  GLib may create a `.Trash-<uid>` folder at the mount's top, which here would
-  be a folder **on Drive**. D1 records the observed behaviour; if it creates
-  that folder, the mount hides and refuses `.Trash-*` at its root so that
-  "Move to Trash" fails over to a permanent-delete prompt (whose effect is the
-  Drive trash).
+  the recovery path, and desktop mode must keep that default. Measured on
+  2026-12-06 (#254): GLib does create `.Trash-<uid>` at the mount's top, a
+  folder **on Drive** outside Drive's own trash, and the `x-gvfs-notrash` mount
+  option does not reach GLib through `rclone mount` (it is a userspace option
+  that only util-linux `mount(8)` writes to `/run/mount/utab`; go-fuse's mount2
+  has no such path). So `GuardFs` hides `.Trash` and `.Trash-<digits>` at the
+  mount root (listings omit them, lookups answer not-found) and refuses to
+  create or move into them with `EPERM` (`trashguard.go`, #262), the names NAS
+  mode already excludes. A folder of that name that already exists on Drive is
+  hidden, never deleted. `mkdir` and a folder rename get the `EPERM` at once; a
+  *file* created at such a name succeeds in the VFS and fails when the
+  write-back uploads it, because the VFS calls the remote only then. The
+  refusal is recorded as an upload issue (`upload_failed`, so the user sees a
+  reason), at the cost of one table entry and one feed record per write-back
+  retry (at most about 12 an hour). The file stays dirty, so every unmount
+  waits the full `flush_timeout` (30 s) for it and logs "uploads still
+  pending". GNOME's own trash flow uses `mkdir`, which is refused at once; this
+  needs a deliberate `touch`. GLib is expected to fall back to "Delete permanently",
+  whose effect is the Drive trash; what GNOME Files shows is not yet checked by
+  hand (D3 checklist).
 - **Mass-deletion guard (#156).** It guards bisync, which desktop mode does not
   run. `rm -rf` through the mount deletes on Drive one call per item, like any
   file manager on a network filesystem; the Drive trash is the safety net. No
@@ -532,24 +629,24 @@ This replaces rclone's silent "keep local, overwrite remote".
 
 ### 9.1 systemd user unit bound to the graphical session (recommended)
 
-```ini
-[Unit]
-Description=homedrive desktop mode (Google Drive on demand)
-PartOf=graphical-session.target
-After=graphical-session.target
-Requisite=graphical-session.target
+Shipped as `homedrive/linux/homedrive-desktop.service` (D3.2, #275). The full
+text and the reason for each directive are in
+[desktop-session.md](desktop-session.md) 6.1 and 6.2; the user docs are
+[../desktop-mount.md](../desktop-mount.md). In short:
 
-[Service]
-Type=notify            # mountlib can notify readiness after the mount is live
-ExecStart=%h/.local/bin/homedrive mount
-ExecStop=             # none: SIGTERM triggers flush then unmount (9.3)
-TimeoutStopSec=45
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=graphical-session.target
-```
+- `PartOf=`, `After=` and `Requisite=graphical-session.target`;
+  `WantedBy=graphical-session.target`.
+- `Type=notify`: homedrive itself sends `READY=1` once the mount and the control
+  socket are up (`internal/desktop/notify.go`), not mountlib.
+- `ExecStart=/usr/bin/homedrive mount`, the path of the `.deb`. A checkout
+  install overrides it with a drop-in. No `ExecStop=`.
+- `TimeoutStopSec=45`, `Restart=on-failure`, `RestartSec=10` rising to 120 s
+  (`RestartSteps=4`, `RestartMaxDelaySec=120`), `StartLimitIntervalSec=0`.
+- **No hardening directives.** `fusermount3` is setuid and `NoNewPrivileges=`
+  breaks it; in a user manager several other options imply it.
+- **Packaging:** the `homedrive` `.deb` installs the unit disabled in
+  `/usr/lib/systemd/user/` (not a conffile) and `Recommends: fuse3`.
+  `postinst.sh` does not touch user managers.
 
 - `WantedBy=graphical-session.target` starts it when GNOME brings the session up;
   `PartOf=` stops it when the session target stops at logout.
@@ -572,18 +669,35 @@ mount`. On this host systemd's `systemd-xdg-autostart-generator` turns it into a
 do not start `graphical-session.target`, but gives no `Restart=`, no
 `TimeoutStopSec`, and less control over stop ordering at logout.
 **Recommend the systemd unit; ship the `.desktop` file only as a documented
-fallback** for desktops without `graphical-session.target`.
+fallback** for desktops without `graphical-session.target`. The entry carries
+`X-GNOME-HiddenUnderSystemd=true`, which makes the generator and a
+systemd-managed gnome-session skip it, so file and unit cannot start two agents
+(from the generator's man page; untested, checklist item I3). Limits: no
+restart, no stop timeout, and the logout signal depends on the desktop: a
+SIGHUP would kill the agent without a flush, because only SIGTERM and SIGINT are
+handled (not established). The entry is in [../desktop-mount.md](../desktop-mount.md).
 
 ### 9.3 Logout, suspend, resume
 
-- **Logout:** SIGTERM. The process stops accepting new opens, waits for
-  in-progress uploads and for dirty items to upload for up to ~30 s (inside
-  `TimeoutStopSec=45`), then unmounts (**checked against rclone v1.76.0 in D1:** rclone does not do this wait for us: `MountPoint.Wait` unmounts, then `VFS.Shutdown` cancels the cache, and nothing under `cmd/` calls `VFS.WaitForWriters`, so homedrive calls it itself, bounded, before `Unmount`). If the mount is busy (`EBUSY`, a file still
-  open), it falls back to a **lazy unmount** (`fusermount3 -u -z`). Dirty items not
-  uploaded by then **stay in the cache** and rclone re-queues them at the next
-  start (verified: the cache survived unmount/remount in the trial; that dirty
-  items re-upload after a restart is rclone's documented behaviour, **not
-  measured here**, and Phase D1 must measure it).
+- **Logout:** SIGTERM. In order: the control socket closes (pinner up to 2 s,
+  control server up to 2 s); `STOPPING=1` is sent; `VFS.WaitForWriters` waits for
+  in-progress uploads and dirty items for up to `shutdown.flush_timeout`
+  (default 30 s) plus a 1 s guard; then the unmount (about 1 s). rclone does not
+  do the wait for us (checked against v1.76.0 in D1: `MountPoint.Wait` unmounts,
+  then `VFS.Shutdown` cancels the cache), so homedrive calls it itself. On
+  `EBUSY` (a file still open) it falls back to a **lazy unmount**
+  (`fusermount3 -u -z`, about 1 s) and waits up to 5 s for the FUSE loop. The
+  worst case is about 41 s, inside `TimeoutStopSec=45`; if you raise
+  `flush_timeout`, raise `TimeoutStopSec` to at least `flush_timeout` + 15 s.
+  **A file held open always takes the worst path**, because rclone counts an
+  open item as in use: expect 35 to 41 s, and an "uploads still pending" log
+  line even when nothing is dirty. Dirty items not uploaded by then **stay in
+  the cache** and rclone re-queues them at the next start.
+- **After a crash or SIGKILL** the kernel keeps a dead FUSE mount, and the
+  start-up checks refuse it. D3.1 (#274) recovers it at start-up: when the mount
+  point answers `ENOTCONN` and `/proc/self/mountinfo` shows type `fuse.rclone`, it
+  runs `fusermount3 -u -z` and checks again. Until it lands, run that command by
+  hand.
 - **Open files at logout:** GNOME stops applications before
   `graphical-session.target` stops, so normally no handle remains. A process that
   still holds a file gets `ENOTCONN` on its next I/O after the lazy unmount; its
@@ -593,9 +707,12 @@ fallback** for desktops without `graphical-session.target`.
   request can make freezing fail if the FUSE daemon is frozen first. Whether
   systemd 259's user-session freezing interacts badly with a FUSE daemon in the
   same user session is **not established** (no suspend was tried during this
-  study). Mitigation if it does: a `systemd-inhibit --what=sleep --mode=delay`
-  lock taken by the daemon, released after it flushes.
-  Phase D3 must test suspend/resume on this host.
+  study). Mitigation if it does: a logind delay lock taken in-process by the
+  daemon (D3.4, built only if the evidence calls for it; a `systemd-inhibit`
+  wrapper in `ExecStart` is rejected). The decision rule is in
+  [desktop-session.md](desktop-session.md) 6.7 and the live measurement
+  (D3.3) in [desktop-session-checklist.md](desktop-session-checklist.md); the
+  result will be recorded here.
 - **Resume without network:** cached files keep working, uncached access returns
   `EIO` after the bounded timeouts (8.4).
 - **Resume with network:** the token is refreshed on the first call, Drive change
@@ -615,6 +732,7 @@ extension (Python, GObject). Not proposed for the first phases.
 | State | NAS state dir | `$XDG_STATE_HOME/home-drive/` |
 | Cache | none | `$XDG_CACHE_HOME/home-drive/` (section 8.3) |
 | Local path | `local_root` (`~/gdrive`) | mount point, e.g. `~/HomeDrive` |
+| Runtime dir | none | `$XDG_RUNTIME_DIR/home-drive/` (mode 0700, created by the agent, no `RuntimeDirectory=`) |
 | HTTP | 6090 | Unix socket `<runtime_dir>/control.sock` (no TCP) |
 | MQTT | `homedrive/<host>/<user>/` | `homedrive/<host>/<user>/desktop/` |
 
@@ -644,6 +762,14 @@ Rules the desktop binary enforces at startup:
   and vice versa. That is correct but doubles disk use for `Brain`. Excluding the
   NAS mode's remote from the mount is an option.
 
+- **The D0 `rclone mount` unit shares the mount point, the token file and the
+  default cache dir (`%C/home-drive`)** with `homedrive mount`. D0 takes no token
+  lock, and its `vfs.New` re-queues dirty items of an existing cache before the
+  mount fails. `homedrive-desktop-rclone.service` therefore has an
+  `ExecCondition=` that skips it when `%C/home-drive/.homedrive-cache.json`
+  exists. `homedrive mount` itself refuses an unmarked, non-empty cache dir, so
+  a D0 cache is moved aside when switching (desktop-session.md 6.6).
+
 **Decided (2026-11-15):** on this host desktop mode is the main agent and runs
 **beside** the development NAS-mode instance, which keeps its own config,
 state, `local_root` and (explicit) token file.
@@ -664,11 +790,19 @@ D5.
   dirty re-upload after restart and GNOME Files' "Move to Trash". Allow-list
   CI grep per section 6; NAS-mode arm64 RSS and start-up recorded before and
   after (section 7).
-- **D2: `GuardFs` + bounded timeouts.** `EIO` within seconds when Drive is
-  unreachable (no offline mode, section 8.4); tests with a fake `fs.Fs` (no
-  Google calls, per `homedrive-test-mocks`).
-- **D3: session unit, suspend/resume.** `homedrive-desktop.service` per 9.1,
-  `.desktop` fallback, measured logout and suspend/resume behaviour on this host.
+- **D2: `GuardFs` + bounded timeouts (#177, epic #252, built).** `boundedFs`
+  bounds every remote call (deadlines, breaker): `EIO` within seconds when
+  Drive is unreachable (no offline mode, section 8.4); `drive.reachable`,
+  `IssueTable`, the `ChangeNotify` tee and deletion records for the Nautilus
+  extension (nautilus-extension.md Q13); the `.Trash-*` guard (8.8). Tests use
+  fake `fs.Fs` values and rclone's real VFS over a hanging fake (no Google
+  calls, per `homedrive-test-mocks`). Design: desktop-guardfs.md; the
+  measurement against real Drive (M1) is still to do.
+- **D3: session unit, suspend/resume** (#178, children in desktop-session.md 12):
+  D3.1 stale-mount recovery at start-up (#274); D3.2 the unit, packaging, docs
+  and the D0 guard (#275); D3.3 measured logout and suspend/resume on the desktop
+  host, by the maintainer; D3.4 a logind sleep delay lock, only if D3.3 shows a
+  freezer problem.
 - **D4: conflicts.** Journal fingerprints, `newer_wins` with `.old.<N>` in
   `GuardFs`, events. Mandatory tests mirroring PLAN.md §16.3's conflict cases.
 - **D5: pinning + observability.** Pinner, pin API and persistence, 80% rule,
@@ -724,7 +858,13 @@ Answered on 2026-11-21:
   restated with it: NAS mode must not get heavier **at runtime**; D1 records
   NAS-mode arm64 RSS and start-up before and after.
 
+Answered by measurement on 2026-12-06 (#254, built in #262):
+
+- **`.Trash-<uid>` on the mount (was "settled by default"):** GLib creates it on
+  the mount and `x-gvfs-notrash` cannot prevent it, so `GuardFs` hides and
+  refuses it (section 8.8).
+
 No question is open. Points this design settles by default and the maintainer
-may still overrule: the token file default path (section 10), the
-`.Trash-<uid>` handling and the absence of a mass-deletion guard on the mount
-(section 8.8).
+may still overrule: the token file default path (section 10), the absence of
+a mass-deletion guard on the mount (section 8.8), and the breaker that bends
+"no connectivity probe" (section 8.4; desktop-guardfs.md section 13, Q2).

@@ -492,3 +492,61 @@ func TestStatus_FeatureToken(t *testing.T) {
 		t.Errorf("features = %s", got)
 	}
 }
+
+// fakeIssues serves a fixed table of issues.
+type fakeIssues map[string]Issue
+
+func (f fakeIssues) Issue(p string) (Issue, bool) { i, ok := f[p]; return i, ok }
+
+func TestStatus_IssueMerge(t *testing.T) {
+	since, msg := "2026-12-01T09:00:00Z", "drive said no"
+	tests := []struct {
+		name     string
+		transfer feed.Transfer
+		issue    Issue
+		want     string
+	}{
+		{"table entry shown as is", feed.Transfer{},
+			Issue{Code: "download_failed", Op: "download", Since: &since, Tries: 2, Message: &msg},
+			`{"code":"download_failed","message":"drive said no","op":"download","since":"2026-12-01T09:00:00Z","tries":2}`},
+		{"a failed upload not in the queue", feed.Transfer{},
+			Issue{Code: "upload_failed", Op: "upload", Since: &since, Tries: 1},
+			`{"code":"upload_failed","message":null,"op":"upload","since":"2026-12-01T09:00:00Z","tries":1}`},
+		{"upload_retrying keeps its code and tries, takes since and message", feed.Transfer{State: feed.TransferQueued, Tries: 5, Retrying: true},
+			Issue{Code: "upload_failed", Op: "upload", Since: &since, Tries: 2, Message: &msg},
+			`{"code":"upload_retrying","message":"drive said no","op":"upload","since":"2026-12-01T09:00:00Z","tries":5}`},
+		{"download_failed lends nothing to upload_retrying", feed.Transfer{State: feed.TransferQueued, Tries: 5, Retrying: true},
+			Issue{Code: "download_failed", Op: "download", Since: &since, Tries: 2, Message: &msg},
+			`{"code":"upload_retrying","message":null,"op":"upload","since":null,"tries":5}`},
+		{"an upload in flight after a failure stays upload_retrying", feed.Transfer{State: feed.TransferUploading, Tries: 3},
+			Issue{Code: "upload_failed", Op: "upload", Since: &since, Tries: 2, Message: &msg},
+			`{"code":"upload_retrying","message":"drive said no","op":"upload","since":"2026-12-01T09:00:00Z","tries":3}`},
+		{"an upload in flight does not hide a download failure", feed.Transfer{State: feed.TransferUploading, Tries: 1},
+			Issue{Code: "download_failed", Op: "download", Since: &since, Tries: 2},
+			`{"code":"download_failed","message":null,"op":"download","since":"2026-12-01T09:00:00Z","tries":2}`},
+		{"queued without retrying: the table is shown as is", feed.Transfer{State: feed.TransferQueued},
+			Issue{Code: "upload_failed", Op: "upload", Since: &since, Tries: 2},
+			`{"code":"upload_failed","message":null,"op":"upload","since":"2026-12-01T09:00:00Z","tries":2}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, func(o *Options) { o.Issues = fakeIssues{"a": tc.issue} })
+			r.tr.transfers["a"] = tc.transfer
+			_, _, items := r.paths(t, "a", "b")
+			got, _ := json.Marshal(items[0]["issue"])
+			if string(got) != tc.want {
+				t.Errorf("issue = %s\nwant    %s", got, tc.want)
+			}
+			if items[1]["issue"] != nil {
+				t.Errorf("a path without an entry has issue %v", items[1]["issue"])
+			}
+		})
+	}
+}
+
+func TestStatus_IssueFeatureToken(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.Issues = fakeIssues{} })
+	if got := fmt.Sprint(r.h.Features()); got != "[cache transfer_errors]" {
+		t.Errorf("features = %s", got)
+	}
+}

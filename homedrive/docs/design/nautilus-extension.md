@@ -46,8 +46,9 @@ Non-goals (each would have been nice):
 *Verified in code on `main` (138fd90):*
 
 - **Desktop mode.** D1's `homedrive mount` mounts rclone `vfs` (`CacheModeFull`) through
-  `cmd/mount2`. It starts no HTTP server (`internal/desktop/run.go`); desktop-mode.md §8.1 and
-  §8.6 plan one on `127.0.0.1:6091`.
+  `cmd/mount2`. Since #218 (PR #226) it serves the `/v1` control API over a Unix socket,
+  `<runtime_dir>/control.sock`, with no TCP listener (section 6.6 below;
+  desktop-mode.md §8.1 and §8.6).
 - **Configurable paths.** `mount_point` defaults to `~/HomeDrive` (#213). `runtime_dir` defaults to `$XDG_RUNTIME_DIR/home-drive`, with fallback
   `<state dir>/run`. Both can be overridden. `MkdirAll(runtime_dir, 0700)` leaves an existing
   directory's mode as it is.
@@ -435,6 +436,11 @@ no-op success, reported as pinned through the ancestor.
   `upload`, `upload_retrying` and `download_queued`. D2 adds `transfer_errors`, `remote_changes`
   and `drive_reachable`. The extension draws nothing for a state that is not listed.
 - **`state`** is one of `starting`, `mounted` or `stopping`.
+- **`drive`** is the breaker's view of Drive (desktop-guardfs.md 5.3). `reachable` is `null` until
+  the first remote call completes, then `true` or `false`. `last_ok` and `last_error` are RFC 3339
+  UTC timestamps of the last reachable-class and unreachable-class result, `null` until one happens.
+  `last_error` is a time, not a message (D2 defaults, #241). A change of `reachable` writes a
+  `mount` record to the feed. Meaningful only when `features` lists `drive_reachable`; without it the block is all `null`.
 - **`seq`** is the feed position when the document was built.
 - **`quota`** is `null` until the first refresh. It is refreshed at most every 5 min and never
   fetched live per request (the status-v2 rule).

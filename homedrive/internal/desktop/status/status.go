@@ -31,8 +31,10 @@ const (
 	// ErrInvalidPath is the error value of an item whose path breaks the rules.
 	ErrInvalidPath = "invalid_path"
 
-	featureCache = "cache"
-	issueRetry   = "upload_retrying"
+	featureCache  = "cache"
+	featureErrors = "transfer_errors"
+	issueRetry    = "upload_retrying"
+	issueFailed   = "upload_failed"
 )
 
 // PinSource is the pin store and pinner queue (pins.Service).
@@ -47,6 +49,11 @@ type TransferSource interface {
 	Queue() *feed.Snapshot
 }
 
+// IssueSource is the table of failed transfers (desktop.IssueTable).
+type IssueSource interface {
+	Issue(path string) (Issue, bool)
+}
+
 // CacheSource reads the VFS cache metadata (cacheprobe.Probe).
 type CacheSource interface {
 	Lookup(rel string) cacheprobe.Info
@@ -58,6 +65,7 @@ type Options struct {
 	Pins      PinSource
 	Transfers TransferSource
 	Cache     CacheSource
+	Issues    IssueSource
 	// Seq gives the change-feed position; nil reads 0.
 	Seq control.SeqSource
 	// Now drives the cache deadline; nil selects time.Now.
@@ -101,10 +109,14 @@ func (h *Handler) Install(srv *control.Server) error {
 // Features implements control.MountContributor: "cache" exists only when a
 // probe does.
 func (h *Handler) Features() []string {
-	if h.opt.Cache == nil {
-		return nil
+	var f []string
+	if h.opt.Cache != nil {
+		f = append(f, featureCache)
 	}
-	return []string{featureCache}
+	if h.opt.Issues != nil {
+		f = append(f, featureErrors)
+	}
+	return f
 }
 
 // ContributeMount implements control.MountContributor; it adds no fields.
@@ -131,7 +143,8 @@ type Item struct {
 	Issue    *Issue  `json:"issue"`
 }
 
-// Issue is the issue object; only upload_retrying exists in this build.
+// Issue is the issue object: upload_retrying from the queue snapshot,
+// upload_failed and download_failed from the IssueSource.
 type Issue struct {
 	Code    string  `json:"code"`
 	Op      string  `json:"op"`
@@ -221,14 +234,44 @@ func (h *Handler) memItem(p string, snap *feed.Snapshot) Item {
 	if h.opt.Pins != nil {
 		it.fillPin(h.opt.Pins.PinState(p))
 	}
+	var tr feed.Transfer
 	if snap != nil {
-		it.fillUpload(snap.TransferOf(p))
+		tr = snap.TransferOf(p)
+		it.fillUpload(tr)
 	}
+	it.mergeIssue(h.opt.Issues, p, tr)
 	if it.Transfer == nil && h.opt.Pins != nil && h.opt.Pins.Queued(p) {
 		s := "download_queued"
 		it.Transfer = &s
 	}
 	return it
+}
+
+// mergeIssue adds the table's entry for p (design 5.7). An upload_failed entry
+// lends its since and message to upload_retrying, and turns an in-flight
+// upload into upload_retrying (the table still holds the failure of the
+// attempt before): the code and tries stay the queue's. An entry of any other
+// code (download_failed) is never merged into an upload issue. An entry that
+// meets no upload issue is shown as is.
+func (it *Item) mergeIssue(src IssueSource, p string, tr feed.Transfer) {
+	if src == nil {
+		return
+	}
+	e, ok := src.Issue(p)
+	if !ok {
+		return
+	}
+	switch {
+	case it.Issue != nil: // upload_retrying from the snapshot
+		if e.Code == issueFailed {
+			it.Issue.Since, it.Issue.Message = e.Since, e.Message
+		}
+	case e.Code == issueFailed && tr.State == feed.TransferUploading:
+		e.Code, e.Tries = issueRetry, tr.Tries
+		it.Issue = &e
+	default:
+		it.Issue = &e
+	}
 }
 
 func (it *Item) fillPin(st pins.State) {
