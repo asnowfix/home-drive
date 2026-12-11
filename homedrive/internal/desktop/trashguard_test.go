@@ -120,7 +120,7 @@ func TestTrashGuard_ListR(t *testing.T) {
 	ctx := context.Background()
 	f.seed(".Trash-1004/files/old.txt", "x", t0)
 	// fakeDriveFs has no ListR: feed the filter the way Drive's batches arrive.
-	got := remotes(g.wrapEntries(withoutRootTrash(rclonefs.DirEntries{
+	got := remotes(g.mapEntries(context.Background(), withoutRootTrash(rclonefs.DirEntries{
 		rclonefs.NewDir(".Trash-1004", t0), rclonefs.NewDir("docs", t0), rclonefs.NewDir("docs/.Trash-1", t0),
 		rclonefs.NewDir(".Trash-1004/files", t0),
 	})))

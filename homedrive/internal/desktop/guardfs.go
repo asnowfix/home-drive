@@ -136,13 +136,16 @@ func (g *GuardFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, er
 		return nil, rclonefs.ErrorDirNotFound
 	}
 	entries, err := g.remote.List(ctx, dir)
-	return g.wrapEntries(withoutRootTrash(entries)), err
+	return g.mapEntries(ctx, withoutRootTrash(entries)), err
 }
 
 // NewObject implements fs.Fs.
 func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object, error) {
 	if inRootTrash(remote) {
 		return nil, rclonefs.ErrorObjectNotFound
+	}
+	if o, ok, err := g.newLinkOrFile(ctx, remote); ok {
+		return o, err
 	}
 	o, err := g.remote.NewObject(ctx, remote)
 	if err != nil {
@@ -160,6 +163,10 @@ func (g *GuardFs) Put(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo
 		// write-back uploads the file, and it retries a refused one forever.
 		g.recordUpload(ctx, src.Remote(), errTrashRefused)
 		return nil, errTrashRefused
+	}
+	if reservedSuffix(src.Remote()) != "" {
+		g.recordUpload(ctx, src.Remote(), errLinkName)
+		return nil, errLinkName
 	}
 	o, err := g.upload(ctx, nil, in, src, options...)
 	g.recordUpload(ctx, src.Remote(), err)
@@ -195,13 +202,22 @@ func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) 
 	if inRootTrash(remote) {
 		return nil, errTrashRefused
 	}
+	to := remote
+	if l := linkObjectOf(src); l != nil {
+		var err error
+		if to, err = linkMoveTarget(l, remote); err != nil {
+			return nil, err
+		}
+	} else if reservedSuffix(remote) != "" {
+		return nil, errLinkName
+	}
 	from := src.Remote()
 	snap := g.snapshotMove(from)
-	o, err := do.Move(ctx, unwrapObject(src), remote)
+	o, err := do.Move(ctx, unwrapObject(src), to)
 	if err == nil {
 		g.moved(from, remote, snap)
 	}
-	return g.wrapResult(o, err)
+	return g.wrapMoved(o, err, remote, to != remote)
 }
 
 // Copy implements fs.Copier (server-side copy), unwrapping like Move.
@@ -212,6 +228,9 @@ func (g *GuardFs) Copy(ctx context.Context, src rclonefs.Object, remote string) 
 	}
 	if inRootTrash(remote) {
 		return nil, errTrashRefused
+	}
+	if linkObjectOf(src) != nil || reservedSuffix(remote) != "" {
+		return nil, rclonefs.ErrorCantCopy // a Google file cannot be copied as bytes, nor made from them
 	}
 	o, err := do.Copy(ctx, unwrapObject(src), remote)
 	return g.wrapResult(o, err)
@@ -277,7 +296,7 @@ func (g *GuardFs) ListR(ctx context.Context, dir string, callback rclonefs.ListR
 		return rclonefs.ErrorNotImplemented
 	}
 	return do.ListR(ctx, dir, func(entries rclonefs.DirEntries) error {
-		return callback(g.wrapEntries(withoutRootTrash(entries)))
+		return callback(g.mapEntries(ctx, withoutRootTrash(entries)))
 	})
 }
 
@@ -353,24 +372,21 @@ func (g *GuardFs) wrapResult(o rclonefs.Object, err error) (rclonefs.Object, err
 	return g.wrap(o), err
 }
 
+// wrapMoved wraps the result of a Move; a link file keeps the shown name it
+// was moved to (the backend only knows its ".link.html" name).
+func (g *GuardFs) wrapMoved(o rclonefs.Object, err error, shown string, link bool) (rclonefs.Object, error) {
+	if o == nil || !link {
+		return g.wrapResult(o, err)
+	}
+	return &guardObject{g: g, inner: o, shown: shown}, err
+}
+
 // wrap returns o as a guardObject (never double-wrapping).
 func (g *GuardFs) wrap(o rclonefs.Object) rclonefs.Object {
 	if _, ok := o.(*guardObject); ok {
 		return o
 	}
 	return &guardObject{g: g, inner: o}
-}
-
-// wrapEntries wraps the objects of a listing; directories pass through.
-func (g *GuardFs) wrapEntries(entries rclonefs.DirEntries) rclonefs.DirEntries {
-	out := make(rclonefs.DirEntries, len(entries))
-	for i, e := range entries {
-		if o, ok := e.(rclonefs.Object); ok {
-			e = g.wrap(o)
-		}
-		out[i] = e
-	}
-	return out
 }
 
 // unwrapObject returns the remote's own object for a guardObject.

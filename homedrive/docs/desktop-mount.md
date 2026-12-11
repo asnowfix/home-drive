@@ -214,6 +214,49 @@ Limits: no restart after a crash, no stop timeout, and the signal sent at logout
 depends on the desktop. Only SIGTERM and SIGINT trigger the flush; whether your
 desktop sends one has not been established.
 
+## Google files
+
+Google Docs, Sheets, Slides and Drawings are not files on Drive: they have no
+bytes to read. In the mount each one appears as a small link file that opens the
+document in your browser (the same way Google's own desktop client shows them):
+
+| Google file | Shown as |
+|---|---|
+| Doc | `<name>.gdoc.html` |
+| Sheet | `<name>.gsheet.html` |
+| Slides | `<name>.gslides.html` |
+| Drawing | `<name>.gdraw.html` |
+| Form | `<name>.gform.html` |
+| Site | `<name>.gsite.html` |
+| My Maps | `<name>.gmap.html` |
+| any other Google type (Apps Script, ...) | `<name>.glink.html` |
+
+`<name>` is the Google file's name; no `.docx` or `.xlsx` is added. The content
+is a few hundred bytes of HTML that redirects to docs.google.com, so a
+double-click opens it in the browser (what your file manager does with an
+`.html` file depends on its settings). The file is what is on Drive, not a copy:
+
+- **Rename** `Mercer.gdoc.html` to `Notes.gdoc.html` renames the Doc to `Notes`.
+  **Move** it to another folder to move the Doc. Keep the suffix: a rename that
+  drops or changes it (`Mercer.txt`, `Mercer.gsheet.html`) is refused with
+  "Operation not permitted".
+- **Delete** sends the Google file to the Drive trash.
+- **Writing** to a link file is refused: Drive cannot turn bytes into a Google
+  file. The editor may save without complaint, because the mount only learns of
+  the refusal when it uploads; `homedrive desktop status PATH` then reports a failed
+  transfer for it. Copying a link file, and creating any file whose name ends in one of
+  the suffixes above, are refused for the same reason.
+- If an ordinary file on Drive already has the name a Google file would be shown
+  under (a real `Mercer.gdoc.html` next to the Doc `Mercer`), the ordinary file
+  keeps its name and the Doc is shown as `Mercer.link.html`. If that name is
+  taken too, the Doc is left out of the listing and the log says so.
+- Pinning, the pin limit and the file-manager extension treat link files as
+  ordinary small files.
+- The mount lists only the Google types the rclone Drive backend can export;
+  forms, sites and My Maps may not appear (see
+  [the design](design/desktop-guardfs.md), section 5.9).
+- NAS mode is unchanged: it skips Google files (#208).
+
 ## Suspend and resume
 
 No unmount happens at suspend. Whether the kernel freezer copes with a task

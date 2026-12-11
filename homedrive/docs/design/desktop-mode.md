@@ -29,9 +29,17 @@ Decided by the maintainer, not re-opened here:
   trial ran on), and it starts and stops **with the desktop session**, unlike NAS
   mode, which is a lingering user service.
 
-Out of scope: Google Docs/Sheets/Slides export (same as NAS mode), Shared
-Drives (not asked for; rclone supports them with `team_drive`, but untested
-here), a GUI beyond a file-manager emblem (section 9.4, optional).
+In scope since #302: Google-native files (Docs, Sheets, Slides, Drawings, ...)
+appear as small link files (`<name>.gdoc.html`, `.gsheet.html`, ...) that open
+the document in the browser; renaming, moving and deleting them acts on the
+Google file. NAS mode is unchanged: it skips Google-native files (#208). How
+the names are mapped is in [desktop-guardfs.md](desktop-guardfs.md) and
+[desktop-mount.md](../desktop-mount.md#google-files).
+
+Out of scope: exporting Google files to Office/PDF content (they are links, and
+their content cannot be written back), Shared Drives (not asked for; rclone
+supports them with `team_drive`, but untested here), a GUI beyond a
+file-manager emblem (section 9.4, optional).
 
 ## 2. Target host (measured 2026-11-15)
 
@@ -531,7 +539,8 @@ Detailed design: [`desktop-conflicts.md`](desktop-conflicts.md) (phase D4,
   checked; `<N>` is free on Drive, in the cache and among resolutions in flight.
 - A touch of a dirty file does not stamp the remote (it would give the winner
   the touch time); the new mtime travels with the upload.
-- Google Docs pass through unchanged (Drive refuses to update them).
+- Google files are link files (#302): a write to one is refused, so they never
+  reach conflict detection.
 - `conflict.detected` / `conflict.resolved` events use the `syncer.Publisher`
   method set; desktop mode wires no publisher until D5 (#180), so for now they
   are logged (slog) and written to `<state_dir>/audit.jsonl`.

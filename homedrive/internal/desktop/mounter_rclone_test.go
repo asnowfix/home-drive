@@ -58,6 +58,24 @@ func TestRcloneMounter_Spec(t *testing.T) {
 	}
 }
 
+// TestRcloneMounter_OpensWithLinkExport: the remote is opened with Google
+// files exported as link files (#302), and with nothing else changed.
+func TestRcloneMounter_OpensWithLinkExport(t *testing.T) {
+	var opened string
+	r := RcloneMounter{OpenFs: func(_ context.Context, remote string) (rclonefs.Fs, error) {
+		opened = remote
+		return nil, errors.New("stop here")
+	}}
+	dir := t.TempDir()
+	_, _ = r.Mount(context.Background(), Spec{
+		Remote: "gdrive:folder", MountPoint: filepath.Join(dir, "mnt"), TokenFile: filepath.Join(dir, "rclone.conf"),
+		CacheDir: filepath.Join(dir, "cache"),
+	})
+	if want := "gdrive,export_formats=link.html:folder"; opened != want {
+		t.Fatalf("remote opened = %q, want %q", opened, want)
+	}
+}
+
 func TestRcloneMounter_OpenFsError(t *testing.T) {
 	boom := errors.New("no such remote")
 	r := RcloneMounter{OpenFs: func(context.Context, string) (rclonefs.Fs, error) { return nil, boom }}
