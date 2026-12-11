@@ -614,6 +614,60 @@ open *(read in `vfs/file.go`; not run)*. GLib does not create a trash folder as 
 the guard works for it, but no document may promise `EPERM` for file creation. Nothing
 creates a file at such a name on Drive.
 
+### 5.9 Google files as link files (#302)
+
+rclone reports a Google-native file as a file of size -1, which the VFS treats
+as empty: the Doc opens as 0 bytes. Setting the Drive option
+`export_formats=link.html` (a connection-string option added to the remote name
+by `withLinkExport`, so it applies to the `homedrive mount` remote only) makes
+the backend list each such file as `<name>.link.html`, a small HTML redirect to
+the document, of known size.
+
+GuardFs shows these under Google's desktop-client suffixes
+(`gdoclink.go`): `.gdoc.html` (document), `.gsheet.html` (spreadsheet),
+`.gslides.html` (presentation), `.gdraw.html` (drawing), `.gform.html` (form),
+`.gsite.html` (site), `.gmap.html` (My Maps), `.glink.html` (any other type).
+
+- **Recovering the type.** The backend gives a link object the MIME type
+  `application/x-link-html` (not the Google type), and the Google type is not
+  kept anywhere else on it. The redirect URL is the file's `webViewLink`, whose
+  path names the type (`docs.google.com/document/`, `/spreadsheets/`,
+  `/presentation/`, `/drawings/`, `/forms/`, `sites.google.com`,
+  `google.com/maps/d/`), so `linkSuffix` reads it from the content, which the
+  backend holds in memory (no Drive call). An unknown URL gives `.glink.html`.
+  Reading `Metadata()` instead would be authoritative (`content-type`), but it
+  costs one Drive call per file, or makes every listing fetch the metadata
+  fields (owners, permissions, properties) of every file.
+- **Names, both ways.** `List` and `ListR` rename link objects (`mapEntries`):
+  the object keeps the backend's object as `inner` and the shown name in
+  `guardObject.shown`, which `Remote()` returns. `NewObject` maps a shown name
+  back to `<name>.link.html` (`newLinkOrFile`), and checks the suffix is the
+  file's own. `Move` maps the destination back the same way (`linkMoveTarget`);
+  the backend then renames or moves the Google file to the stem of the new name.
+  `Remove` goes to the backend as is and sends the Google file to the Drive
+  trash (`use_trash`, the Drive default).
+- **Renames keep the suffix.** `Mercer.gdoc.html` to `Notes.gdoc.html` renames
+  the Doc to `Notes`. A rename to a name with another suffix (`Mercer.txt`,
+  `Mercer.gsheet.html`) is refused with EPERM: treating it as the Doc's name
+  would leave the VFS holding a name the listing never shows, and a type cannot
+  change.
+- **No shadowing.** An ordinary file always keeps its name. If a Google file's
+  shown name is the name of an ordinary file in the same directory, it is shown
+  as `<name>.link.html`; if that is taken too it is left out of the listing,
+  with a warning in the log. `NewObject` resolves a name the same way.
+- **Writes are refused.** `guardObject.Update` returns an EPERM error for a link
+  file (recorded in the issue table like any refused upload), `SetModTime` is a
+  no-op, `Put` and `Move`/`Copy` refuse a destination that ends in one of the
+  Google suffixes, and `Copy` of a link file is refused. The VFS has no hook
+  before a write, so a write to a link file succeeds in the cache and fails at
+  upload, like a write below a root trash folder (5.8).
+- **Limits of rclone 1.76.** The backend hides every type missing from Drive's
+  `about.exportFormats` (Docs, Sheets, Slides, Drawings and Apps Script are in
+  it; forms, sites and My Maps are not, as far as the source shows), even with
+  a link export. Those suffixes are mapped, but such files will not appear until
+  the backend lists them. `ChangeNotify` reports a changed Google file under its
+  plain name, so the VFS refreshes the parent directory rather than that entry.
+
 ## 6. Alternatives considered
 
 **A1. rclone options only** (`--contimeout`, `--timeout`, `--low-level-retries 1`). This is

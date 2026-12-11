@@ -51,7 +51,8 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	if err := prepareRclone(spec); err != nil {
 		return nil, err
 	}
-	f, err := open(ctx, spec.Remote)
+	// Google files appear as link files (gdoclink.go), not as empty exports.
+	f, err := open(ctx, withLinkExport(spec.Remote))
 	if err != nil {
 		return nil, fmt.Errorf("desktop: open remote %q: %w", spec.Remote, err)
 	}

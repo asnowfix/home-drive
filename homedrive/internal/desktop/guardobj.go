@@ -33,6 +33,9 @@ type guardObject struct {
 	mu      sync.RWMutex
 	inner   rclonefs.Object
 	content rclonefs.Object
+	// shown is the name a link file (gdoclink.go) is shown under, "" for
+	// every other object. It is set once, when the object is made.
+	shown string
 }
 
 // rebind swaps what the object describes. content may be nil.
@@ -66,7 +69,12 @@ func (o *guardObject) Fs() rclonefs.Info { return o.g }
 func (o *guardObject) String() string { return o.identity().String() }
 
 // Remote implements fs.DirEntry.
-func (o *guardObject) Remote() string { return o.identity().Remote() }
+func (o *guardObject) Remote() string {
+	if o.shown != "" {
+		return o.shown
+	}
+	return o.identity().Remote()
+}
 
 // ModTime implements fs.DirEntry.
 func (o *guardObject) ModTime(ctx context.Context) time.Time { return o.view().ModTime(ctx) }
@@ -89,6 +97,9 @@ func (o *guardObject) Storable() bool { return o.identity().Storable() }
 // travels with the upload. No base snapshot is taken (design 6.3): a touch
 // changes neither the MD5 nor the fingerprint source.
 func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
+	if o.shown != "" {
+		return rclonefs.ErrorCantSetModTime // a touch must not change the Google file's modification time
+	}
 	if o.g.isDirty(o.Remote()) {
 		slog.Debug("skipped remote SetModTime of a file with unuploaded changes", "op", "conflict", "path", o.Remote())
 		return rclonefs.ErrorCantSetModTime
@@ -102,9 +113,9 @@ func (o *guardObject) SetModTime(ctx context.Context, t time.Time) error {
 func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) (io.ReadCloser, error) {
 	v := o.view()
 	rc, err := v.Open(ctx, options...)
-	o.g.recordOpen(ctx, v.Remote(), err)
+	o.g.recordOpen(ctx, o.Remote(), err)
 	if err == nil {
-		o.g.recordTransfer(ctx, v.Remote(), v) // the version the cache now holds
+		o.g.recordTransfer(ctx, o.Remote(), v) // the version the cache now holds
 	}
 	return rc, err
 }
@@ -113,6 +124,10 @@ func (o *guardObject) Open(ctx context.Context, options ...rclonefs.OpenOption) 
 // in rebind inside upload (design M1: operations.Copy verifies and, on a
 // mismatch, removes this object itself). No lock is held across the upload.
 func (o *guardObject) Update(ctx context.Context, in io.Reader, src rclonefs.ObjectInfo, options ...rclonefs.OpenOption) error {
+	if o.shown != "" {
+		o.g.recordUpload(ctx, o.shown, errLinkReadOnly)
+		return errLinkReadOnly
+	}
 	_, err := o.g.upload(ctx, o, in, src, options...)
 	o.g.recordUpload(ctx, src.Remote(), err)
 	return err
