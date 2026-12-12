@@ -29,9 +29,15 @@ systemctl --user daemon-reload
 ```
 
 The package puts the unit in `/usr/lib/systemd/user/` and leaves it disabled.
-Installing it starts nothing, for any user. After an upgrade, restart the unit
-yourself (`systemctl --user restart homedrive-desktop.service`); the restart
-drops the mount for a few seconds, so the package never does it.
+Installing it starts nothing, for any user. An install, upgrade or downgrade
+restarts `homedrive-desktop.service` for every user whose manager is running
+and has the unit running (a stopped or disabled unit stays stopped), so the
+new binary takes over at once. The restart drops the mount for a few seconds:
+files open in applications get errors until it is back. Files you saved that
+had not reached Drive yet stay in the cache and upload afterwards. If the
+restart fails, the package prints a warning and you restart it yourself
+(`systemctl --user restart homedrive-desktop.service`). `homedrive-nautilus`
+is not restarted; run `nautilus -q` to load a new extension.
 
 From a checkout, see [Checkout install](#checkout-install).
 
