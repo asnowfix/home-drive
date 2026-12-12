@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -23,15 +25,15 @@ func TestShutdown_Sequencing(t *testing.T) {
 	}{
 		{
 			name:      "FlushThenUnmount",
-			setup:     func(f *fakeMount) { f.busy = true },
-			wantCalls: []string{"wait", "unmount", "close"},
+			setup:     func(f *fakeMount) { f.states = []FlushState{{UploadsQueued: 1, Busy: true}, {}} },
+			wantCalls: []string{"flush", "unmount", "close"},
 		},
 		{
 			name: "FlushTimeoutLeavesDirtyInCache",
 			setup: func(f *fakeMount) {
-				f.busy, f.waitBlocks = true, true
+				f.states = []FlushState{{UploadsQueued: 1, UploadsInProgress: 1, Busy: true}}
 			},
-			wantCalls: []string{"wait", "unmount", "close"},
+			wantCalls: []string{"flush", "unmount", "close"},
 			wantRes:   ShutdownResult{FlushTimedOut: true},
 		},
 		{
@@ -39,7 +41,7 @@ func TestShutdown_Sequencing(t *testing.T) {
 			setup: func(f *fakeMount) {
 				f.unmountErrs = []error{errBusy}
 			},
-			wantCalls: []string{"wait", "unmount", "lazy", "close"},
+			wantCalls: []string{"flush", "unmount", "lazy", "close"},
 			wantRes:   ShutdownResult{Lazy: true},
 		},
 		{
@@ -47,7 +49,7 @@ func TestShutdown_Sequencing(t *testing.T) {
 			setup: func(f *fakeMount) {
 				f.unmountErrs = []error{syscall.EBUSY}
 			},
-			wantCalls: []string{"wait", "unmount", "lazy", "close"},
+			wantCalls: []string{"flush", "unmount", "lazy", "close"},
 			wantRes:   ShutdownResult{Lazy: true},
 		},
 		{
@@ -55,7 +57,7 @@ func TestShutdown_Sequencing(t *testing.T) {
 			setup: func(f *fakeMount) {
 				f.unmountErrs = []error{errors.New("permission denied")}
 			},
-			wantCalls: []string{"wait", "unmount", "close"},
+			wantCalls: []string{"flush", "unmount", "close"},
 			wantErr:   true,
 		},
 		{
@@ -64,7 +66,7 @@ func TestShutdown_Sequencing(t *testing.T) {
 				f.unmountErrs = []error{errBusy}
 				f.lazyErr = errors.New("no fusermount3")
 			},
-			wantCalls: []string{"wait", "unmount", "lazy", "close"},
+			wantCalls: []string{"flush", "unmount", "lazy", "close"},
 			wantRes:   ShutdownResult{Lazy: true},
 			wantErr:   true,
 		},
@@ -104,5 +106,95 @@ func TestIsBusy_Cases(t *testing.T) {
 		if got := isBusy(tc.err); got != tc.want {
 			t.Errorf("isBusy(%v) = %v", tc.err, got)
 		}
+	}
+}
+
+func TestFlushUploads_Cases(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	const msgHeld = "files held open, nothing to upload; not waiting"
+	const msgPending = "uploads still pending at flush timeout; dirty items stay in the cache and re-upload at next start"
+	dirty := FlushState{UploadsQueued: 2, UploadsInProgress: 1, Busy: true}
+	tests := []struct {
+		name        string
+		states      []FlushState
+		wantDone    bool
+		wantMinWait time.Duration // the wait must last at least this long
+		wantMaxWait time.Duration // and at most this long (0: no bound)
+		wantMsg     string        // "" means nothing is logged
+		wantAttrs   map[string]any
+	}{
+		{
+			name:        "EmptyProceedsAtOnce",
+			states:      []FlushState{{}},
+			wantDone:    true,
+			wantMaxWait: timeout / 2,
+		},
+		{
+			name:        "ReadOnlyOpenDoesNotWait",
+			states:      []FlushState{{Busy: true}},
+			wantDone:    true,
+			wantMaxWait: timeout / 2,
+			wantMsg:     msgHeld,
+			wantAttrs:   map[string]any{"held_open": true, "dirty": float64(0)},
+		},
+		{
+			name:        "DirtyTimesOutWithCounts",
+			states:      []FlushState{dirty},
+			wantMinWait: timeout,
+			wantMsg:     msgPending,
+			wantAttrs:   map[string]any{"dirty_queued": float64(2), "dirty_in_progress": float64(1)},
+		},
+		{
+			name:        "DirtyDrainsEarly",
+			states:      []FlushState{dirty, dirty, {Busy: true}},
+			wantDone:    true,
+			wantMaxWait: timeout,
+			wantMsg:     msgHeld,
+		},
+		{
+			name:        "DirtyAndOpenTimesOut",
+			states:      []FlushState{{UploadsQueued: 1, Busy: true}},
+			wantMinWait: timeout,
+			wantMsg:     msgPending,
+			wantAttrs:   map[string]any{"dirty_queued": float64(1), "dirty_in_progress": float64(0)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeMount()
+			f.states = tc.states
+			var buf bytes.Buffer
+			log := slog.New(slog.NewJSONHandler(&buf, nil))
+			start := time.Now()
+			done := flushUploads(f, timeout, 5*time.Millisecond, log)
+			waited := time.Since(start)
+			if done != tc.wantDone {
+				t.Errorf("done = %v, want %v", done, tc.wantDone)
+			}
+			if waited < tc.wantMinWait {
+				t.Errorf("waited %v, want at least %v", waited, tc.wantMinWait)
+			}
+			if tc.wantMaxWait > 0 && waited > tc.wantMaxWait {
+				t.Errorf("waited %v, want at most %v", waited, tc.wantMaxWait)
+			}
+			if tc.wantMsg == "" {
+				if buf.Len() != 0 {
+					t.Errorf("unexpected log: %s", buf.String())
+				}
+				return
+			}
+			var rec map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+				t.Fatalf("log is not one JSON record: %v: %q", err, buf.String())
+			}
+			if rec["msg"] != tc.wantMsg {
+				t.Errorf("msg = %v, want %q", rec["msg"], tc.wantMsg)
+			}
+			for k, v := range tc.wantAttrs {
+				if rec[k] != v {
+					t.Errorf("attr %s = %v, want %v", k, rec[k], v)
+				}
+			}
+		})
 	}
 }

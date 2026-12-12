@@ -169,7 +169,7 @@ func serve(ctx context.Context, m Mount, deps Deps, flushTimeout time.Duration, 
 		_ = deps.Notifier.Stopping()
 		// Same promise as the SIGTERM path: queued uploads are flushed
 		// (bounded) before the cache is shut down, not dropped.
-		m.WaitForWriters(flushTimeout)
+		FlushUploads(m, flushTimeout, log)
 		m.Close()
 		if err != nil {
 			return fmt.Errorf("desktop: mount ended: %w", err)

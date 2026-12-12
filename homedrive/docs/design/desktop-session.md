@@ -77,8 +77,8 @@ mode unaffected):
 |---|---|
 | `homedrive mount` handles SIGTERM and SIGINT through `signal.NotifyContext`, and a clean stop exits 0. | `cmd/homedrive/mount.go` |
 | homedrive is the only sd_notify sender, because it calls `MountPoint.Mount` rather than rclone's cobra command. It sends `READY=1` after the mount **and** the control socket are up. | `internal/desktop/notify.go`, `run.go` |
-| On SIGTERM, `serve` runs in this order: 1. `ctl.stop` (pinner ≤ 2 s, then control server ≤ 2 s); 2. `Shutdown`, which sends **`STOPPING=1` only then**; 3. `WaitForWriters`, bounded by `shutdown.flush_timeout` (default **30 s**); 4. `Unmount`; 5. on EBUSY, `fusermount3 -u -z`; 6. a wait of ≤ 5 s for the FUSE loop; 7. `VFS.Shutdown`. | `run.go`, `shutdown.go`, `control.go`, `pins/service.go` |
-| rclone counts an item as in use when it is **open or dirty** (`item.opens != 0 \|\| item.info.Dirty`). A file that is only held open makes the flush wait its full timeout. | rclone `vfs/vfscache/item.go:173` |
+| On SIGTERM, `serve` runs in this order: 1. `ctl.stop` (pinner ≤ 2 s, then control server ≤ 2 s); 2. `Shutdown`, which sends **`STOPPING=1` only then**; 3. the flush wait, bounded by `shutdown.flush_timeout` (default **30 s**) and only while an upload is queued or running (`FlushUploads`, #309); 4. `Unmount`; 5. on EBUSY, `fusermount3 -u -z`; 6. a wait of ≤ 5 s for the FUSE loop; 7. `VFS.Shutdown`. | `run.go`, `shutdown.go`, `control.go`, `pins/service.go` |
+| rclone counts an item as in use when it is **open or dirty** (`item.opens != 0 \|\| item.info.Dirty`), and `VFS.WaitForWriters` waits on that count, then logs `vfs.cache.Dump()` (file names, plain text) on timeout. homedrive does not call it: `FlushUploads` polls `VFS.Stats()` (`uploadsQueued`, `uploadsInProgress`) and `VFS.Busy()`, so a held-open file costs no wait and nothing unstructured reaches the journal (#309). | rclone `vfs/vfscache/item.go:173`, `vfs/vfs.go` |
 | An external unmount triggers a flush, an exit with `ErrMountEnded` (non-zero), and a remount by `Restart=on-failure`. | `run.go` `serve` |
 | The start-up checks run before anything is mounted. A mount point that answers **ENOTCONN** (a stale FUSE mount) is refused with a `fusermount3 -u -z` hint, and the error does not wrap ENOTCONN. | `run.go` `startupChecks`, `checks_mount.go` |
 | The runtime dir is `$XDG_RUNTIME_DIR/home-drive`, else `<state dir>/run`, created with `MkdirAll(0700)`. `control.Prepare` refuses `mode & 0077 != 0` and socket paths over 107 bytes, and takes a discovery lock. | `paths.go`, `control/runtime.go` |
@@ -180,20 +180,21 @@ How this differs from the desktop-mode.md 9.1 sketch:
   - control server: up to 2 s.
 
   After `STOPPING=1`:
-  - flush: 30 s, plus a 1 s guard;
+  - flush: 30 s, only while an upload is queued or running;
   - unmount: about 1 s;
   - lazy unmount: about 1 s;
   - FUSE loop wait: up to 5 s;
   - `VFS.Shutdown`: not bounded, expected fast.
 
-  The worst case is about 41 s. **A file held open at logout always takes the
-  worst path**, because rclone counts an open item as in use:
-  1. The flush waits the full 30 s.
+  The worst case is about 41 s (a dirty item that never uploads). A file
+  held open at logout no longer waits for the flush (#309); it takes the lazy
+  path:
+  1. The flush sees nothing dirty and returns at once.
   2. The unmount fails with EBUSY.
   3. The lazy unmount succeeds.
-  4. The FUSE loop does not end within its 5 s wait.
+  4. The FUSE loop may not end within its 5 s wait.
 
-  Expect about 35–41 s; checklist test C measures it. The docs say: if you
+  Expect up to about 6 s in that case; checklist test C measures it. The docs say: if you
   raise `shutdown.flush_timeout`, raise `TimeoutStopSec` to at least
   flush_timeout + 15 s with a drop-in.
 - **Runtime dir and socket.** `/run/user/<uid>/home-drive/control.sock` is 38
@@ -483,9 +484,9 @@ is flushed, and `Type=notify` needs `NotifyAccess=all`.
 
 **Worse.**
 
-- A file held open at logout always costs the full 30 s flush, and the log
-  then says "uploads still pending" even when nothing is dirty. Nothing is
-  lost; a later issue could make the flush wait only for dirty items.
+- A file held open at logout makes the unmount fall back to a lazy unmount
+  (#309 made the flush wait only for dirty items, so it no longer costs the
+  30 s flush).
 - `apt install` on a NAS pulls `fuse3`.
 - The desktop unit has no hardening.
 

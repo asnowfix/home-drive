@@ -212,7 +212,8 @@ successfully`. A suspend **slept** when the kernel's `PM: suspend entry` and
 3. Log in, then `j "$(cat "$T/C.t0")"`. Expect:
    - `"mount is busy, falling back to lazy unmount"`;
    - `"lazy":true`;
-   - the stop takes **about 35–41 s**;
+   - `"files held open, nothing to upload; not waiting"`, and no "uploads still pending" line (#309);
+   - the stop takes **up to about 6 s** (no flush wait; the 5 s FUSE-loop wait may still run);
    - no `Killing` line. If there is one, record it: the margin is too thin.
 
    The new mount is up after the login.

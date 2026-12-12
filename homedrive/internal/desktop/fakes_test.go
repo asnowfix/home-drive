@@ -3,28 +3,25 @@ package desktop
 import (
 	"context"
 	"sync"
-	"time"
 )
 
 // fakeMount records the order of lifecycle calls so tests can assert that
 // uploads are flushed BEFORE the unmount (rclone v1.76.0 does not do that
-// itself: nothing in cmd/ calls VFS.WaitForWriters).
+// itself: nothing in cmd/ drains the VFS write-back queue).
 type fakeMount struct {
 	mu    sync.Mutex
 	calls []string
 
-	busy          bool          // Busy() result until WaitForWriters drains it
-	drains        bool          // WaitForWriters empties the queue
-	waitBlocks    bool          // WaitForWriters never returns (until released)
-	unmountErrs   []error       // consumed one per Unmount call
-	lazyErr       error         // LazyUnmount result
-	done          chan error    // Done()
-	closeDoneOnUm bool          // Unmount ends the server loop
-	release       chan struct{} // unblocks WaitForWriters
+	states        []FlushState // FlushState results, one per call; the last repeats
+	stateCalls    int          // FlushState calls so far
+	unmountErrs   []error      // consumed one per Unmount call
+	lazyErr       error        // LazyUnmount result
+	done          chan error   // Done()
+	closeDoneOnUm bool         // Unmount ends the server loop
 }
 
 func newFakeMount() *fakeMount {
-	return &fakeMount{done: make(chan error, 1), drains: true, closeDoneOnUm: true, release: make(chan struct{})}
+	return &fakeMount{done: make(chan error, 1), closeDoneOnUm: true}
 }
 
 func (f *fakeMount) rec(s string) {
@@ -39,23 +36,23 @@ func (f *fakeMount) Calls() []string {
 	return append([]string(nil), f.calls...)
 }
 
-func (f *fakeMount) Busy() bool {
+// FlushState records "flush" once, on the first query, so tests can assert
+// that the flush check precedes the unmount.
+func (f *fakeMount) FlushState() FlushState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.busy
-}
-
-func (f *fakeMount) WaitForWriters(timeout time.Duration) {
-	f.rec("wait")
-	if f.waitBlocks {
-		<-f.release
-		return
+	if f.stateCalls == 0 {
+		f.calls = append(f.calls, "flush")
 	}
-	if f.drains {
-		f.mu.Lock()
-		f.busy = false
-		f.mu.Unlock()
+	i := f.stateCalls
+	f.stateCalls++
+	if len(f.states) == 0 {
+		return FlushState{}
 	}
+	if i >= len(f.states) {
+		i = len(f.states) - 1
+	}
+	return f.states[i]
 }
 
 func (f *fakeMount) Unmount() error {
