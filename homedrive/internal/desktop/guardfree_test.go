@@ -75,7 +75,7 @@ func (r *freeRig) ready() {
 // rename does what the VFS does for a rename: ask for the destination (the
 // error is ignored by rclone), then move. It returns the answer to the first
 // and the Drive calls both made.
-func (r *freeRig) rename(from, to string) (lookup error, calls []string) {
+func (r *freeRig) rename(from, to string) (calls []string, lookup error) {
 	r.t.Helper()
 	ctx := context.Background()
 	src, err := r.h.fakeDriveFs.NewObject(ctx, from)
@@ -85,7 +85,7 @@ func (r *freeRig) rename(from, to string) (lookup error, calls []string) {
 	n := len(r.h.callLog())
 	_, lookup = r.g.NewObject(ctx, to)
 	_, _ = r.g.Move(ctx, src, to)
-	return lookup, r.h.callLog()[n:]
+	return r.h.callLog()[n:], lookup
 }
 
 func lookupCalls(calls []string) int {
@@ -119,7 +119,7 @@ func (r *freeRig) heal() {
 func TestDestShortcut_OneCallWhenFresh(t *testing.T) {
 	r := newFreeRig(t)
 	r.ready()
-	lookup, calls := r.rename("src", "dst/new.txt")
+	calls, lookup := r.rename("src", "dst/new.txt")
 	if !errors.Is(lookup, rclonefs.ErrorObjectNotFound) {
 		t.Fatalf("lookup = %v, want ErrorObjectNotFound", lookup)
 	}
@@ -134,7 +134,7 @@ func TestDestShortcut_TwoCallsWithoutIt(t *testing.T) {
 	fr := &freeRig{boundedRig: r}
 	fr.feed(30 * time.Second)
 	fr.list("dst")
-	_, calls := fr.rename("src", "dst/new.txt")
+	calls, _ := fr.rename("src", "dst/new.txt")
 	if want := "NewObject dst/new.txt|Move src -> dst/new.txt"; strings.Join(calls, "|") != want {
 		t.Errorf("Drive calls = %q, want %q", calls, want)
 	}
@@ -197,7 +197,7 @@ func TestDestShortcut_Cases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newFreeRig(t)
 			tc.setup(r)
-			lookup, calls := r.rename("src", tc.to)
+			calls, lookup := r.rename("src", tc.to)
 			if tc.free {
 				if !errors.Is(lookup, rclonefs.ErrorObjectNotFound) || lookupCalls(calls) != 0 {
 					t.Errorf("lookup = %v, calls = %q; want not found with no lookup on Drive", lookup, calls)
@@ -223,7 +223,7 @@ func TestDestShortcut_ListingOverlappingAChange(t *testing.T) {
 	if err := recvErr(t, done); err != nil {
 		t.Fatal(err)
 	}
-	lookup, calls := r.rename("src", "dst/new.txt")
+	calls, lookup := r.rename("src", "dst/new.txt")
 	if lookupCalls(calls) != 1 {
 		t.Errorf("lookup = %v, calls = %q; want Drive asked", lookup, calls)
 	}
@@ -256,7 +256,7 @@ func TestDestShortcut_BatchOfMoves(t *testing.T) {
 	r.h.seed("s3", "3", t0)
 	r.ready()
 	for i, to := range []string{"dst/n1", "dst/n2", "dst/n3"} {
-		lookup, calls := r.rename([]string{"s1", "s2", "s3"}[i], to)
+		calls, lookup := r.rename([]string{"s1", "s2", "s3"}[i], to)
 		if !errors.Is(lookup, rclonefs.ErrorObjectNotFound) || lookupCalls(calls) != 0 || len(calls) != 1 {
 			t.Fatalf("move %d: lookup = %v, calls = %q; want one Move and no lookup", i+1, lookup, calls)
 		}
@@ -274,8 +274,8 @@ func TestDestShortcut_OwnWrites(t *testing.T) {
 		ask  string
 		free bool // asked name answered without Drive afterwards
 	}{
-		{"Move to the name", func(r *freeRig) error { _, c := r.rename("src", "dst/m.txt"); _ = c; return nil }, "dst/m.txt", false},
-		{"Move to another name", func(r *freeRig) error { _, c := r.rename("src", "dst/m.txt"); _ = c; return nil }, "dst/other.txt", true},
+		{"Move to the name", func(r *freeRig) error { c, _ := r.rename("src", "dst/m.txt"); _ = c; return nil }, "dst/m.txt", false},
+		{"Move to another name", func(r *freeRig) error { c, _ := r.rename("src", "dst/m.txt"); _ = c; return nil }, "dst/other.txt", true},
 		{"Copy to the name", func(r *freeRig) error {
 			o, _ := r.h.fakeDriveFs.NewObject(ctx, "src")
 			_, err := r.g.Copy(ctx, o, "dst/c.txt")
@@ -308,7 +308,7 @@ func TestDestShortcut_OwnWrites(t *testing.T) {
 		{"Purge of the folder", func(r *freeRig) error { return r.g.Purge(ctx, "dst") }, "dst/other.txt", false},
 		{"a Move that failed", func(r *freeRig) error {
 			r.h.fail("Move", errors.New("boom"))
-			_, c := r.rename("src", "dst/m.txt")
+			c, _ := r.rename("src", "dst/m.txt")
 			_ = c
 			return nil
 		}, "dst/other.txt", false}, // it may have succeeded on Drive after the caller gave up
@@ -340,7 +340,7 @@ func TestDestShortcut_UnknownDestination(t *testing.T) {
 	r.timeoutLookup("dst/x")
 	r.ready()
 
-	lookup, calls := r.rename("src", "dst/y")
+	calls, lookup := r.rename("src", "dst/y")
 	if !errors.Is(lookup, rclonefs.ErrorObjectNotFound) || lookupCalls(calls) != 0 {
 		t.Errorf("another path: lookup = %v, calls = %q; want the shortcut", lookup, calls)
 	}
@@ -363,7 +363,7 @@ func TestDestShortcut_UnknownDestination(t *testing.T) {
 		}
 	}
 	r.h.seed("src3", "three", t0)
-	lookup, calls = r.rename("src3", "dst/x") // this lookup answers: the path is cleared
+	calls, lookup = r.rename("src3", "dst/x") // this lookup answers: the path is cleared
 	if !errors.Is(lookup, rclonefs.ErrorObjectNotFound) || len(calls) != 2 {
 		t.Errorf("after an answered lookup: lookup = %v, calls = %q; want lookup then Move", lookup, calls)
 	}
