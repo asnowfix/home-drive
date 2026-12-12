@@ -121,6 +121,19 @@ Docs send checkout users to a drop-in (`systemctl --user edit`), never to an
 edit of the unit. The D0 unit (`homedrive-desktop-rclone.service`) has an
 `ExecCondition=` that skips it when the homedrive cache marker exists; keep it.
 
+## MIME types for Google link files (`linux/homedrive.xml`, #305)
+
+Shipped by the `homedrive` `.deb` (not `homedrive-nautilus`) as
+`/usr/share/mime/packages/homedrive.xml`, mode 0644, not `type: config`. One
+`application/x-homedrive-g*` type per link suffix (`.gdoc.html`, `.gsheet.html`,
+`.gslides.html`, `.gdraw.html`, `.gform.html`, `.gsite.html`, `.gmap.html`,
+`.glink.html`), each `<sub-class-of type="text/html"/>` so the browser stays the
+default application. The glob weight must stay at 90: shared-mime-info gives
+`*.html` weight 80 and a lower weight loses. `postinst.sh` needs no
+`update-mime-database` call: `shared-mime-info` has a dpkg file trigger on
+`/usr/share/mime/packages`. Keep the suffix list in step with the link-file
+names the mount produces.
+
 ## /etc/default loading rules
 
 - `/etc/default/homedrive` — global, loaded for every instance. Required.

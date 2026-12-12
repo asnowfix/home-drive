@@ -60,6 +60,14 @@ nfpms:
         dst: /usr/lib/systemd/user/homedrive-desktop.service
         file_info:
           mode: 0644
+      # MIME types giving each Google link file (.gdoc.html, ...) its own
+      # icon (#305). Not type: config (under /usr). No postinst call:
+      # shared-mime-info's dpkg file trigger on /usr/share/mime/packages
+      # runs update-mime-database.
+      - src: homedrive/linux/homedrive.xml
+        dst: /usr/share/mime/packages/homedrive.xml
+        file_info:
+          mode: 0644
     scripts:
       postinstall: homedrive/linux/postinst.sh
 

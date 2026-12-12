@@ -257,6 +257,23 @@ double-click opens it in the browser (what your file manager does with an
   [the design](design/desktop-guardfs.md), section 5.9).
 - NAS mode is unchanged: it skips Google files (#208).
 
+### Icons
+
+The `homedrive` package installs `/usr/share/mime/packages/homedrive.xml`, which
+gives each suffix its own MIME type (`application/x-homedrive-gdoc`, `-gsheet`,
+`-gslides`, `-gdraw`, `-gform`, `-gsite`, `-gmap`, `-glink`). File managers
+then show a document, spreadsheet, presentation or drawing icon instead of the
+generic HTML one; forms, sites, maps and other types keep the HTML icon. Each
+type is a subclass of `text/html`, so the default application for `text/html`
+(the browser) still opens the file. The package's glob weight is 90, above the
+80 that shared-mime-info gives `*.html`. Installing the `.deb` refreshes the
+MIME database through the `shared-mime-info` dpkg trigger; no manual step is
+needed. A checkout install has to copy the file and run `update-mime-database`
+itself.
+
+If you tried a copy of this file under `~/.local/share/mime/packages/`, remove it
+and run `update-mime-database ~/.local/share/mime` before installing the package.
+
 ## Suspend and resume
 
 No unmount happens at suspend. Whether the kernel freezer copes with a task
