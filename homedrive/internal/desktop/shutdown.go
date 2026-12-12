@@ -5,19 +5,41 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// FlushState is a snapshot of the VFS cache as the shutdown wait sees it.
+type FlushState struct {
+	// UploadsQueued counts dirty items waiting in the write-back queue,
+	// including those still inside rclone's write-back delay.
+	UploadsQueued int
+	// UploadsInProgress counts uploads running right now.
+	UploadsInProgress int
+	// Busy is true while any cache item is open or dirty. rclone exposes no
+	// public count of open items, so this is a flag, not a number.
+	Busy bool
+}
+
+// Dirty is the number of items that still need an upload.
+func (s FlushState) Dirty() int { return s.UploadsQueued + s.UploadsInProgress }
+
+// HeldOpen reports whether files are held open with nothing left to upload:
+// read-only opens, or a file open for write that has not been closed yet.
+func (s FlushState) HeldOpen() bool { return s.Busy && s.Dirty() == 0 }
+
+// flushPoll is how often the flush wait re-reads the cache state.
+const flushPoll = 100 * time.Millisecond
 
 // Mount is a live mount as the lifecycle code sees it. The production
 // implementation wraps rclone's mountlib.MountPoint (mounter_rclone.go); tests
 // inject a fake, so shutdown sequencing is verified without FUSE.
 type Mount interface {
-	// Busy reports whether files are open or waiting to be uploaded.
-	Busy() bool
-	// WaitForWriters blocks until no file is open or dirty, or until
-	// timeout has elapsed.
-	WaitForWriters(timeout time.Duration)
+	// FlushState reports what keeps the mount from being idle: uploads
+	// waiting or running (dirty items) and whether anything else is open.
+	// It must not log.
+	FlushState() FlushState
 	// Unmount unmounts the filesystem. It fails with EBUSY while a process
 	// still holds a file open.
 	Unmount() error
@@ -55,11 +77,7 @@ func Shutdown(m Mount, n Notifier, flushTimeout time.Duration, log *slog.Logger)
 	}
 	defer m.Close()
 
-	res.FlushTimedOut = !flush(m, flushTimeout)
-	if res.FlushTimedOut {
-		log.Warn("uploads still pending at flush timeout; dirty items stay in the cache and re-upload at next start",
-			"op", "shutdown", "duration_ms", flushTimeout.Milliseconds())
-	}
+	res.FlushTimedOut = !FlushUploads(m, flushTimeout, log)
 
 	err := m.Unmount()
 	if err != nil && isBusy(err) {
@@ -74,23 +92,63 @@ func Shutdown(m Mount, n Notifier, flushTimeout time.Duration, log *slog.Logger)
 	return res, nil
 }
 
-// flush waits for pending uploads and reports whether they finished within
-// timeout. The wait runs in a goroutine so the bound holds even if the
-// underlying wait misbehaves; the goroutine ends when WaitForWriters returns
-// or the process exits.
-func flush(m Mount, timeout time.Duration) bool {
-	idle := make(chan struct{})
-	go func() {
-		m.WaitForWriters(timeout)
-		close(idle)
-	}()
-	timer := time.NewTimer(timeout + time.Second)
-	defer timer.Stop()
-	select {
-	case <-idle:
-	case <-timer.C:
+// FlushUploads waits up to timeout for dirty items to upload and reports
+// whether none is left. Files merely held open (a viewer on a PDF) are not
+// waited for: they cannot be flushed, only the unmount's lazy fallback deals
+// with them. The log says which of the two is the case, with counts and never
+// file names.
+//
+// It polls the cache state itself instead of calling rclone's
+// VFS.WaitForWriters (#309): that one counts read-only opens as "in use" and,
+// when its timeout expires, logs vfs.cache.Dump() (a multi-line plain-text
+// dump of every cache item, file names included) into the journal. Polling
+// keeps that dump out and lets the wait stop as soon as nothing is dirty.
+func FlushUploads(m Mount, timeout time.Duration, log *slog.Logger) bool {
+	poll := min(flushPoll, max(timeout/10, time.Millisecond)) // short timeouts (tests) poll faster
+	return flushUploads(m, timeout, poll, log)
+}
+
+func flushUploads(m Mount, timeout, poll time.Duration, log *slog.Logger) bool {
+	var last atomic.Value // FlushState
+	last.Store(m.FlushState())
+	state := func() FlushState { return last.Load().(FlushState) }
+	if state().Dirty() > 0 {
+		// The poll runs in a goroutine so the bound holds even if the
+		// state query blocks (rclone may list a directory while counting);
+		// it ends with the process at worst.
+		stop := make(chan struct{})
+		defer close(stop)
+		idle := make(chan struct{})
+		go func() {
+			defer close(idle)
+			for state().Dirty() > 0 {
+				select {
+				case <-stop:
+					return
+				case <-time.After(poll):
+				}
+				last.Store(m.FlushState())
+			}
+		}()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-idle:
+		case <-timer.C:
+		}
 	}
-	return !m.Busy()
+	st := state()
+	switch {
+	case st.Dirty() > 0:
+		log.Warn("uploads still pending at flush timeout; dirty items stay in the cache and re-upload at next start",
+			"op", "shutdown", "duration_ms", timeout.Milliseconds(),
+			"dirty_queued", st.UploadsQueued, "dirty_in_progress", st.UploadsInProgress)
+		return false
+	case st.HeldOpen():
+		log.Info("files held open, nothing to upload; not waiting",
+			"op", "shutdown", "dirty", 0, "held_open", true)
+	}
+	return true
 }
 
 func waitDone(m Mount, log *slog.Logger) {

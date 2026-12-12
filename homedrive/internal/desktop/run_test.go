@@ -49,7 +49,7 @@ func newDeps(env Env, m *fakeMount, n Notifier) (Deps, *fakeMounter) {
 func TestRun_ShutdownOnContextCancel(t *testing.T) {
 	cfg, env := runFixture(t)
 	f := newFakeMount()
-	f.busy = true
+	f.states = []FlushState{{UploadsQueued: 1, Busy: true}, {}}
 	n := &fakeNotifier{}
 	deps, fm := newDeps(env, f, n)
 
@@ -72,7 +72,7 @@ func TestRun_ShutdownOnContextCancel(t *testing.T) {
 	if got := n.Events(); !reflect.DeepEqual(got, []string{"ready", "stopping"}) {
 		t.Errorf("events = %v", got)
 	}
-	if got := f.Calls(); !reflect.DeepEqual(got, []string{"wait", "unmount", "close"}) {
+	if got := f.Calls(); !reflect.DeepEqual(got, []string{"flush", "unmount", "close"}) {
 		t.Errorf("calls = %v (uploads must be flushed before unmount)", got)
 	}
 	if fm.spec.CacheMaxSize != 1<<30 || fm.spec.CacheMaxAge != noAgeLimit || fm.spec.Remote != DefaultRemote {
@@ -96,7 +96,7 @@ func TestRun_MountEndedExternally(t *testing.T) {
 	if !errors.Is(err, ErrMountEnded) {
 		t.Fatalf("err = %v, want ErrMountEnded", err)
 	}
-	if got := f.Calls(); !reflect.DeepEqual(got, []string{"wait", "close"}) {
+	if got := f.Calls(); !reflect.DeepEqual(got, []string{"flush", "close"}) {
 		t.Errorf("calls = %v (pending uploads must be flushed before close)", got)
 	}
 }

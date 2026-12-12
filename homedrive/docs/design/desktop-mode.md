@@ -689,18 +689,20 @@ handled (not established). The entry is in [../desktop-mount.md](../desktop-moun
 ### 9.3 Logout, suspend, resume
 
 - **Logout:** SIGTERM. In order: the control socket closes (pinner up to 2 s,
-  control server up to 2 s); `STOPPING=1` is sent; `VFS.WaitForWriters` waits for
+  control server up to 2 s); `STOPPING=1` is sent; homedrive waits for
   in-progress uploads and dirty items for up to `shutdown.flush_timeout`
-  (default 30 s) plus a 1 s guard; then the unmount (about 1 s). rclone does not
+  (default 30 s); then the unmount (about 1 s). rclone does not
   do the wait for us (checked against v1.76.0 in D1: `MountPoint.Wait` unmounts,
-  then `VFS.Shutdown` cancels the cache), so homedrive calls it itself. On
+  then `VFS.Shutdown` cancels the cache), so homedrive polls the write-back
+  queue itself (`FlushUploads`, #309) rather than calling `VFS.WaitForWriters`:
+  that one also waits on read-only opens and dumps the whole cache, file names
+  included, into the journal on timeout. On
   `EBUSY` (a file still open) it falls back to a **lazy unmount**
   (`fusermount3 -u -z`, about 1 s) and waits up to 5 s for the FUSE loop. The
   worst case is about 41 s, inside `TimeoutStopSec=45`; if you raise
   `flush_timeout`, raise `TimeoutStopSec` to at least `flush_timeout` + 15 s.
-  **A file held open always takes the worst path**, because rclone counts an
-  open item as in use: expect 35 to 41 s, and an "uploads still pending" log
-  line even when nothing is dirty. Dirty items not uploaded by then **stay in
+  A file that is only held open does not delay the flush (it
+  logs "files held open, nothing to upload", and the unmount goes lazy). Dirty items not uploaded by then **stay in
   the cache** and rclone re-queues them at the next start.
 - **After a crash or SIGKILL** the kernel keeps a dead FUSE mount, and the
   start-up checks refuse it. D3.1 (#274) recovers it at start-up: when the mount

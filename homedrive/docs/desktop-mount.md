@@ -110,15 +110,16 @@ recovering it at start-up is issue #274. Until then, clear it by hand with
 At logout or `systemctl stop`, systemd sends SIGTERM and the agent:
 
 1. closes the control socket (up to 4 s: pinner 2 s, control server 2 s);
-2. flushes pending uploads, for at most `shutdown.flush_timeout` (30 s) plus a
-   1 s guard;
+2. flushes pending uploads, for at most `shutdown.flush_timeout` (30 s), and
+   only while an item is dirty (a file merely held open is not waited for);
 3. unmounts, lazily (`fusermount3 -u -z`) if a file is still open, then waits up
    to 5 s for the FUSE loop.
 
-The worst case is about 41 s, inside `TimeoutStopSec=45`. A file that is held
-open (not necessarily modified) always takes the worst path, so expect 35 to 41
-s at logout in that case. Dirty files not uploaded by then stay in the cache and
-upload at the next start. If you raise `shutdown.flush_timeout`, raise
+The worst case is about 40 s (a dirty item that does not upload in time), inside
+`TimeoutStopSec=45`. A file that is only held open does not delay the flush: the
+unmount then falls back to a lazy unmount, about 6 s in the worst case. Dirty
+files not uploaded by then stay in the cache and upload at the next start; the
+log line "uploads still pending at flush timeout" carries the dirty counts. If you raise `shutdown.flush_timeout`, raise
 `TimeoutStopSec` to at least `flush_timeout` + 15 s with a drop-in.
 
 ## Drop-ins
