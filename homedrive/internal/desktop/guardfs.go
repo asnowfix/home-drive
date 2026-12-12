@@ -45,6 +45,12 @@ type GuardFs struct {
 
 	// issues is the last failed transfer per path (desktop-guardfs.md 5.7).
 	issues *IssueTable
+
+	// names and polling serve the destination shortcut (guardfree.go): the
+	// folders listed lately (nil when off), and the interval the VFS asked
+	// the Drive poll to run at (0: not running).
+	names   *listedDirs
+	polling atomic.Int64
 }
 
 // NewGuardFs wraps remote. Name, Root, String, Precision and Hashes are the
@@ -72,6 +78,9 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *G
 		}
 		b := newBoundedFs(ctx, remote, bo)
 		g.health = b.c.health
+		if o.destAge > 0 {
+			g.names = newListedDirs(b.c.clock, o.destAge)
+		}
 		remote = b
 	}
 	g.issues = newIssueTable(nil, func(p string) { g.emitRemoved(p, feed.KindItem) })
@@ -80,7 +89,10 @@ func NewGuardFs(ctx context.Context, remote rclonefs.Fs, opts ...guardOption) *G
 	return g
 }
 
-type guardOptions struct{ bounds *remoteOptions }
+type guardOptions struct {
+	bounds  *remoteOptions
+	destAge time.Duration
+}
 
 type guardOption func(*guardOptions)
 
@@ -135,14 +147,24 @@ func (g *GuardFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, er
 	if inRootTrash(dir) {
 		return nil, rclonefs.ErrorDirNotFound
 	}
+	epoch, at := g.names.begin()
 	entries, err := g.remote.List(ctx, dir)
-	return g.mapEntries(ctx, withoutRootTrash(entries)), err
+	shown := g.mapEntries(ctx, withoutRootTrash(entries))
+	if err == nil {
+		if names, ok := listedNames(entries, shown); ok {
+			g.names.store(dir, epoch, at, names)
+		}
+	}
+	return shown, err
 }
 
 // NewObject implements fs.Fs.
 func (g *GuardFs) NewObject(ctx context.Context, remote string) (rclonefs.Object, error) {
 	if inRootTrash(remote) {
 		return nil, rclonefs.ErrorObjectNotFound
+	}
+	if g.destFree(remote) {
+		return nil, rclonefs.ErrorObjectNotFound // see guardfree.go
 	}
 	if o, ok, err := g.newLinkOrFile(ctx, remote); ok {
 		return o, err
@@ -178,12 +200,16 @@ func (g *GuardFs) Mkdir(ctx context.Context, dir string) error {
 	if inRootTrash(dir) {
 		return errTrashRefused
 	}
-	return g.remote.Mkdir(ctx, dir)
+	done := g.expectName(dir)
+	err := g.remote.Mkdir(ctx, dir)
+	done(err)
+	return err
 }
 
 // Rmdir implements fs.Fs.
 func (g *GuardFs) Rmdir(ctx context.Context, dir string) error {
 	err := g.remote.Rmdir(ctx, dir)
+	g.names.dropTree(dir)
 	if err == nil {
 		g.emitRemoved(dir, feed.KindSubtree)
 	}
@@ -213,7 +239,10 @@ func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) 
 	}
 	from := src.Remote()
 	snap := g.snapshotMove(from)
+	done, doneTo := g.expectName(remote), g.expectName(to)
 	o, err := do.Move(ctx, unwrapObject(src), to)
+	done(err)
+	doneTo(err)
 	if err == nil {
 		g.moved(from, remote, snap)
 	}
@@ -232,7 +261,9 @@ func (g *GuardFs) Copy(ctx context.Context, src rclonefs.Object, remote string) 
 	if linkObjectOf(src) != nil || reservedSuffix(remote) != "" {
 		return nil, rclonefs.ErrorCantCopy // a Google file cannot be copied as bytes, nor made from them
 	}
+	done := g.expectName(remote)
 	o, err := do.Copy(ctx, unwrapObject(src), remote)
+	done(err)
 	return g.wrapResult(o, err)
 }
 
@@ -249,7 +280,11 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 	if sg, ok := src.(*GuardFs); ok {
 		src = sg.remote
 	}
+	done := g.expectName(dstRemote)
 	err := do.DirMove(ctx, src, srcRemote, dstRemote)
+	done(err)
+	g.names.dropTree(srcRemote)
+	g.names.dropTree(dstRemote)
 	if err == nil {
 		g.snaps.delPrefix(srcRemote)
 		g.transfers.delPrefix(srcRemote)
@@ -265,6 +300,7 @@ func (g *GuardFs) Purge(ctx context.Context, dir string) error {
 		return rclonefs.ErrorCantPurge
 	}
 	err := do.Purge(ctx, dir)
+	g.names.dropTree(dir)
 	if err == nil {
 		g.snaps.delPrefix(dir)
 		g.transfers.delPrefix(dir)
@@ -276,6 +312,7 @@ func (g *GuardFs) Purge(ctx context.Context, dir string) error {
 
 // DirCacheFlush implements fs.DirCacheFlusher.
 func (g *GuardFs) DirCacheFlush() {
+	g.names.dropAll()
 	if do, ok := g.remote.(rclonefs.DirCacheFlusher); ok {
 		do.DirCacheFlush()
 	}
@@ -325,12 +362,14 @@ func (g *GuardFs) CleanUp(ctx context.Context) error {
 func (g *GuardFs) ChangeNotify(ctx context.Context, fn func(string, rclonefs.EntryType), poll <-chan time.Duration) {
 	g.relay.set(fn)
 	proxy := make(chan time.Duration)
-	if do, ok := g.remote.(rclonefs.ChangeNotifier); ok {
+	do, polled := g.remote.(rclonefs.ChangeNotifier)
+	if polled {
 		do.ChangeNotify(ctx, g.forward, proxy)
 	}
 	go func() {
 		defer close(proxy)
 		defer g.relay.set(nil)
+		defer g.pollChanged(0)
 		for {
 			select {
 			case d, open := <-poll:
@@ -339,6 +378,9 @@ func (g *GuardFs) ChangeNotify(ctx context.Context, fn func(string, rclonefs.Ent
 				}
 				select { // the remote may not read (it has none, or stopped)
 				case proxy <- d:
+					if polled {
+						g.pollChanged(d)
+					}
 				case <-ctx.Done():
 					return
 				}
@@ -353,12 +395,14 @@ func (g *GuardFs) ChangeNotify(ctx context.Context, fn func(string, rclonefs.Ent
 // the parent directory listing. It reports false when the VFS has not
 // registered its callback yet.
 func (g *GuardFs) InjectChange(path string, typ rclonefs.EntryType) bool {
+	g.names.changed(path, typ)
 	g.snapshotChanged(path, typ)
 	return g.relay.Inject(path, typ)
 }
 
 // forward is the callback handed to the remote's ChangeNotify.
 func (g *GuardFs) forward(path string, typ rclonefs.EntryType) {
+	g.names.changed(path, typ)
 	g.snapshotChanged(path, typ)
 	g.relay.forward(path, typ)
 }

@@ -21,7 +21,25 @@ import (
 // and objects whose size, mtime and MD5 are frozen when they are listed, as
 // Drive's are (a local object hashes the file as it is now). Everything else
 // is promoted from the local backend.
-type driveLikeFs struct{ *local.Fs }
+type driveLikeFs struct {
+	*local.Fs
+	callMu sync.Mutex
+	calls  []string // "op path", one per Drive-like request (see note)
+}
+
+// note logs a call that would be one Drive request.
+func (f *driveLikeFs) note(op, p string) {
+	f.callMu.Lock()
+	f.calls = append(f.calls, op+" "+p)
+	f.callMu.Unlock()
+}
+
+// callLog returns the calls logged so far.
+func (f *driveLikeFs) callLog() []string {
+	f.callMu.Lock()
+	defer f.callMu.Unlock()
+	return append([]string(nil), f.calls...)
+}
 
 func newDriveLikeFs(t *testing.T, dir string) *driveLikeFs {
 	t.Helper()
@@ -29,7 +47,7 @@ func newDriveLikeFs(t *testing.T, dir string) *driveLikeFs {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &driveLikeFs{f.(*local.Fs)}
+	return &driveLikeFs{Fs: f.(*local.Fs)}
 }
 
 // Features implements fs.Info.
@@ -124,12 +142,14 @@ func unsnap(o rclonefs.Object) rclonefs.Object {
 
 // NewObject implements fs.Fs.
 func (f *driveLikeFs) NewObject(ctx context.Context, remote string) (rclonefs.Object, error) {
+	f.note("NewObject", remote)
 	o, err := f.Fs.NewObject(ctx, remote)
 	return f.wrap(ctx, o, err)
 }
 
 // List implements fs.Fs.
 func (f *driveLikeFs) List(ctx context.Context, dir string) (rclonefs.DirEntries, error) {
+	f.note("List", dir)
 	entries, err := f.Fs.List(ctx, dir)
 	for i, e := range entries {
 		if o, ok := e.(rclonefs.Object); ok {
@@ -147,6 +167,7 @@ func (f *driveLikeFs) Put(ctx context.Context, in io.Reader, src rclonefs.Object
 
 // Move implements fs.Mover.
 func (f *driveLikeFs) Move(ctx context.Context, src rclonefs.Object, remote string) (rclonefs.Object, error) {
+	f.note("Move", src.Remote()+" -> "+remote)
 	o, err := f.Fs.Move(ctx, unsnap(src), remote)
 	return f.wrap(ctx, o, err)
 }

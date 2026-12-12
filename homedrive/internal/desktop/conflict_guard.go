@@ -61,6 +61,7 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 		return nil, errGuardNotReady
 	}
 	p := src.Remote()
+	defer g.noteUpload(p)() // the folder is forgotten before the upload and after
 	cur, err := g.currentAt(ctx, p)
 	if err != nil {
 		return nil, err

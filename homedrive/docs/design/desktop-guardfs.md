@@ -434,6 +434,8 @@ As built (`remote_unknowndest.go`): the check is in `boundedFs.Move` and `bounde
 only; `DirMove` has none. With `call_timeout: 0` the expiry is 2 × the default (10 s).
 The alternative, a fresh `NewObject` before every `Move`, is in section 12. An
 integration test covers the case (section 10).
+Since #308 `NewObject` is sometimes answered from a fresh listing instead of Drive (5.10);
+a path in this set is never answered that way.
 
 ### 5.6 rclone options for the desktop process
 
@@ -667,6 +669,108 @@ GuardFs shows these under Google's desktop-client suffixes
   a link export. Those suffixes are mapped, but such files will not appear until
   the backend lists them. `ChangeNotify` reports a changed Google file under its
   plain name, so the VFS refreshes the parent directory rather than that entry.
+
+### 5.10 Answering a move's destination lookup from a listing (#308)
+
+`File.rename` (rclone v1.76.0, `vfs/file.go` line 261, see 5.5) makes two Drive calls in
+series, and the FUSE call waits for both: `NewObject(newPath)` (a `files.list` by name) to
+learn whether the destination exists, then `Move` (a `files.update`). Measured on
+0.2.0~rc4: 1.0 to 2.0 s per file moved or renamed, with one HTTPS round trip at 0.24 to
+0.54 s. `GuardFs.NewObject` now answers `fs.ErrorObjectNotFound` without asking Drive when
+`destFree` holds (`guardfree.go`, `guardnames.go`). Every other case is the call it was.
+
+**Who calls `NewObject` on the GuardFs (verified in rclone v1.76.0).** `File.rename`;
+`vfscache.Item.reload` (dirty items, once, while the cache starts, before anything is
+listed); `Item._ensure` when `item.o` is nil (a file being written, not yet on Drive).
+`GuardFs` cannot tell them apart, so the rule has to be safe for all three. It is: the
+second has no listing to rely on and so always asks Drive, and for the third "not found"
+is Drive's answer too (an upload drops the folder's record before and after, so a name
+GuardFs has just created is never answered free). The conflict check (`currentAt`) and
+the link-file lookups call `g.remote.NewObject` directly and are not shortcut.
+
+**What "fresh" means.** `destFree(p)` is true only when all of these hold:
+
+1. The folder of `p` was listed through `GuardFs.List` at most `dir_cache_time` ago
+   (default 5 min: the VFS's own directory cache lifetime, passed by the mounter), and no
+   name of that listing is `p`. The age counts from the start of the listing. `ListR` is
+   not recorded (the VFS does not use it, and its batches do not say when a folder is
+   complete).
+2. Nothing was reported or written in the folder since. Every `ChangeNotify` path
+   (`forward`) and every `InjectChange` drops the record of the folder that holds the
+   path; a changed folder also drops its own record and those below it; a change at the
+   root drops all. A listing during which any such event happened is not recorded
+   (an epoch counter, checked when the listing ends).
+3. The change feed is running: the VFS registered `ChangeNotify` and the poll interval it
+   sent (`poll_interval`, default 30 s) is not 0. A change of interval, or the end of the
+   poll, drops every record, since changes made while it was off are only reported after
+   it is back.
+4. Drive is reachable: the breaker (5.3) is closed, and no call failed as unreachable
+   after the listing began (`lastError` is not after it). This stands in for "the poll
+   failed", which GuardFs cannot see: `changeNotifyRunner` returns an empty page token
+   on a `changes.list` error, so the backend logs it and fetches a new start token on
+   the next tick (**verified**, `backend/drive/drive.go`). The changes of the failed
+   interval are never reported, not just late. A failure that touches only
+   `changes.list` therefore leaves the shortcut trusting a listing that the feed will
+   not correct; the age bound is what ends it.
+5. The unknown-destination set (5.5) does not hold `p` (or the Drive name of `p`). The
+   Drive lookup is what clears an entry, so a held path is looked up. If that lookup fails
+   again, the `Move` is refused exactly as in 5.5. `unknownDests` itself is unchanged.
+
+Without `withBounds` (no breaker, no clock) the shortcut is off. The same holds when
+`dir_cache_time` is 0.
+
+**Writes GuardFs makes.** Before each call that can create a name (`Move` to `to` and to
+the shown name, `Copy`, `Mkdir`, `DirMove`), the name is added to the folder's record, so
+a batch (`mv a b c dest/`) keeps the short path for the other names and never answers
+free for one just created. If the call fails the folder's record is dropped (a call that
+timed out may still succeed on Drive). `Put` and every `guardObject.Update` drop the
+folder before and after the upload, since a conflict resolution can add `<name>.old.<N>`
+copies. `Rmdir`, `Purge`, `DirMove` drop the folders they touch; `DirCacheFlush` drops all.
+Names freed by a move or a delete stay in the record, which can only cost a Drive call.
+
+**Google link files (5.9).** The listing exposes shown names (`Budget.gdoc.html`) while
+Drive's own are `Budget.link.html`, and the native file is named `Budget`. For each listed
+entry the record keeps its name as reported, as shown, and for a link file its stem; the
+name asked about is expanded the same way (`blockedNames`), and compared in lower case. So
+a rename onto `Budget.gdoc.html`, `Budget.link.html`, `Budget`, or `budget.GDOC.html` is
+never answered free. This is deliberately wider than Drive's matching: a false "taken"
+costs one Drive call, a false "free" can make a duplicate.
+
+**Bounds (memory, Target hardware).** At most 32 folders (least recently used dropped),
+2048 names per folder (a larger folder is not recorded), 8192 names in all, each at most
+255 bytes (a folder holding a longer name is not recorded). A link file counts for up to
+3 names. Worst case 8192 names of 255 bytes plus about 50 bytes of string header and map
+slot each: about 2.5 MB, reached only by a folder tree of names near the filesystem
+limit. Typical names of 20 to 40 bytes: under 0.7 MB. Work per call is a map lookup under
+a mutex; nothing runs while idle, and nothing is written to disk.
+
+**Expected Drive calls per move.**
+
+| Case | Before | After |
+|---|---|---|
+| destination listed lately, name free, feed up, Drive reachable | 2 | 1 (`files.update`) |
+| any condition above fails, or name taken | 2 | 2 (as before) |
+
+**Residual risk.** Someone else (another client, the web UI) creates the same name in the
+folder on Drive between the listing and the move, and the change is not yet reported:
+the move then leaves two files with one name. That window already exists today, between
+the lookup and the `Move`, and is a few hundred ms. With the shortcut it is the time
+between the listing and the move, bounded by:
+
+- about `poll_interval` (30 s) plus Drive's own latency in publishing a change, while the
+  poll works, since the next poll reports the change and drops the record;
+- `dir_cache_time` (5 min) at most, if a poll fails silently (see condition 4: those
+  changes are lost to the feed) or Drive is slow to report.
+
+This is the trust the VFS already places in the same listing: for that long `ls` shows
+the name as free too. `TestDestShortcut_CreatedOnDriveAfterTheListing` pins the
+behaviour: before the report the lookup answers "not found", after it Drive is asked.
+
+**Not established.** The saving on real Drive has not been measured; the maintainer's
+before and after figures (one file, three files) are pending. The expected figure is
+about half the time per file, since one of two serial calls goes. Whether Drive treats
+names case-insensitively in `NewObject` is not known; the comparison is case-folded to
+be safe either way.
 
 ## 6. Alternatives considered
 

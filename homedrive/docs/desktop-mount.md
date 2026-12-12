@@ -274,6 +274,30 @@ itself.
 If you tried a copy of this file under `~/.local/share/mime/packages/`, remove it
 and run `update-mime-database ~/.local/share/mime` before installing the package.
 
+## What a move or rename costs
+
+Moving or renaming a file in the mount is two serial Drive calls for rclone: one to see
+whether the destination name exists, one to move the file. Measured on 0.2.0~rc4 that
+was 1 to 2 s per file (one HTTPS round trip to the Drive API was 0.24 to 0.54 s from the
+same host), so a selection moved in the file manager, which moves files one at a time,
+takes seconds.
+
+From 0.2.0~rc5 the first call is skipped when homedrive already knows the answer: the
+destination folder was listed through the mount within the last 5 minutes (the VFS
+directory cache time), the name is not in that listing, nothing was reported or written
+in the folder since, the Drive change poll (`poll_interval`, 30 s by default) is
+running, and Drive is reachable. The move then costs one Drive call. In every other case
+it costs two, as before. The saving on real Drive is expected to be about half the time
+per file; it has not been measured yet.
+
+Trade-off: if someone else creates a file with the same name in that folder on Drive
+within the last few seconds and the poll has not reported it yet, the move succeeds and
+Drive holds two files with that name (Drive allows it). This window existed before, for
+the few hundred milliseconds between the two calls. It is now as long as the listing is
+old: about the poll interval while the poll works, 5 minutes at most. Design details and
+memory bounds (under 1 MB for typical names): [`design/desktop-guardfs.md`](design/desktop-guardfs.md)
+section 5.10.
+
 ## Suspend and resume
 
 No unmount happens at suspend. Whether the kernel freezer copes with a task

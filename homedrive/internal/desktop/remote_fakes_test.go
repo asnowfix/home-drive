@@ -333,12 +333,12 @@ type boundedRig struct {
 	b   *boundedFs
 }
 
-func newBoundedRig(t *testing.T) *boundedRig {
+func newBoundedRig(t *testing.T, opts ...guardOption) *boundedRig {
 	t.Helper()
 	r := &boundedRig{t: t, clk: newRemoteFakeClock(), h: newHangDrive()}
-	r.g = NewGuardFs(context.Background(), r.h, withBounds(remoteOptions{
+	r.g = NewGuardFs(context.Background(), r.h, append([]guardOption{withBounds(remoteOptions{
 		CallTimeout: rigCallTimeout, ProbeInterval: rigProbeInterval, Clock: r.clk, Log: discardLog,
-	}))
+	})}, opts...)...)
 	b, ok := r.g.remote.(*boundedFs)
 	if !ok {
 		t.Fatalf("g.remote is %T, want *boundedFs", r.g.remote)
