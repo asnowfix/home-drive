@@ -156,3 +156,49 @@ func TestGuardRealVFS_AtomicSaveProdTiming(t *testing.T) {
 		t.Errorf("a.txt.old.1 on Drive = %q, want %q", got, remoteEdit)
 	}
 }
+
+// TestGuardRealVFS_RestartUploadsDirty is the evidence for #304: a package
+// upgrade restarts homedrive-desktop.service, and what the user saved but
+// Drive has not received yet must still reach Drive. With uploads held back
+// the item is Dirty in the cache; a Shutdown and a new vfs.New over the same
+// cache dir (what the restarted process does) reload it and upload it, for a
+// file created and for a file edited in place, with no conflict copy.
+func TestGuardRealVFS_RestartUploadsDirty(t *testing.T) {
+	tests := []struct {
+		name string
+		seed map[string]string
+		file string
+	}{
+		{"NewFile", nil, "new.txt"},
+		{"EditedInPlace", map[string]string{"a.txt": baseContent}, "a.txt"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRealEnv(t, tc.seed)
+			e.opt.WriteBack = rclonefs.Duration(time.Hour) // nothing uploads before the restart
+			e.restart(true)
+			if tc.seed != nil {
+				e.read(tc.file)
+				e.letItemsClose()
+			}
+			e.write(tc.file, localEdit)
+			e.waitDirty(tc.file)
+			if _, onDrive := e.remoteBody(tc.file); onDrive && tc.seed == nil {
+				t.Fatal("the new file reached Drive before the restart")
+			}
+
+			e.opt.WriteBack = rclonefs.Duration(time.Second)
+			e.restart(true)
+			if !e.probe.Lookup(tc.file).Dirty {
+				t.Fatal("the dirty item was not reloaded from the cache")
+			}
+			e.waitUploaded(tc.file)
+			if got, _ := e.remoteBody(tc.file); got != localEdit {
+				t.Errorf("%s on Drive after the restart = %q, want %q", tc.file, got, localEdit)
+			}
+			if names := e.remoteNames(); len(names) != 1 {
+				t.Errorf("Drive holds %v, want only %s (no conflict copy)", names, tc.file)
+			}
+		})
+	}
+}

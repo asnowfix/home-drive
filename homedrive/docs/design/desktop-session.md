@@ -85,7 +85,7 @@ mode unaffected):
 | The token file is `$XDG_CONFIG_HOME/homedrive/rclone.conf`. The agent takes an exclusive `flock` on it and refuses to start when it is NAS mode's `rclone_config`. | `paths.go`, `run.go` |
 | `fusermount3` exits once it has passed the fd back, so no helper process stays in the cgroup. The filesystem type is `fuse.rclone`. | go-fuse `fuse/mount_linux.go:121-167`, rclone `cmd/mount2/mount.go:30` |
 | `homedrive mount` has no D-Bus code. | grep |
-| The `.deb` ships `/usr/bin/homedrive` and the **system** template `homedrive@.service`. The user unit `homedrive.service` comes only from `make install-user`. `postinst.sh` reloads the system manager only. | `.goreleaser.yml`, `Makefile`, `linux/postinst.sh` |
+| The `.deb` ships `/usr/bin/homedrive` and the **system** template `homedrive@.service`. The user unit `homedrive.service` comes only from `make install-user`. `postinst.sh` reloads the system manager and, since #304, `try-restart`s the running units (system and, per running user manager, the desktop unit); it never enables or starts one. | `.goreleaser.yml`, `Makefile`, `linux/postinst.sh` |
 | D0's unit uses the same default cache dir (`%C/home-drive`), token file and mount point. rclone takes no token lock. `mountlib.MountPoint.Mount` calls `vfs.New`, which opens the cache and **re-queues dirty items**, *before* `MountFn` fails on a busy mount point. | `linux/homedrive-desktop-rclone.service`, rclone `cmd/mountlib/mount.go:398-408` |
 | `CheckCacheDir` refuses a non-empty cache dir that has no `.homedrive-cache.json` marker. | `checks_cache.go` |
 
@@ -329,11 +329,12 @@ The fallback's limits:
 
 - **Not `type: config`.** Files under `/usr` are not conffiles, and users
   override the unit with `systemctl --user edit`.
-- **`postinst.sh` is unchanged.** It runs as root and must not touch user
-  managers (the precedent is `nautilus-postinst.sh`). The docs tell users to
-  run `systemctl --user daemon-reload` after install, and
-  `systemctl --user restart homedrive-desktop.service` after an upgrade. The
-  restart is never automatic, because it drops the mount for a few seconds.
+- **`postinst.sh` does not enable or start the unit.** The docs tell users to
+  run `systemctl --user daemon-reload` after install. Since #304 it does
+  `try-restart` the unit in each running user manager (see
+  `desktop-mode.md` D3), so an upgrade is not left on the old binary; this
+  was originally never automatic because the restart drops the mount for a
+  few seconds.
 - **On a NAS installed with `dpkg -i`** (today's procedure), Recommends are
   ignored. The NAS gains one inert file that is not enabled, has no
   `graphical-session.target`, and fails at once on `Requisite=` if someone
