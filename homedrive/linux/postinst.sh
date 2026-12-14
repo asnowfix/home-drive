@@ -45,9 +45,8 @@ if [ "${1:-configure}" = configure ]; then
 
 	# Desktop mode: the user unit lives in each user's own manager, which a
 	# root postinst reaches through runuser with XDG_RUNTIME_DIR set. This is
-	# used instead of `systemctl --user -M <user>@`, which needs systemd 248
-	# and would fail on older distributions the package can still be
-	# installed on. loginctl lists the logged-in and lingering users;
+	# used instead of `systemctl --user -M <user>@`, which needs systemd 248,
+	# so one code path serves every systemd version. loginctl lists the logged-in and lingering users;
 	# user@<uid>.service is the manager itself, so a user without a running
 	# manager is skipped. Nautilus (homedrive-nautilus) is not restarted: it
 	# cannot reload an extension and `nautilus -q` would close the user's

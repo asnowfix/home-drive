@@ -219,8 +219,11 @@ runuser -u USER -- env XDG_RUNTIME_DIR=/run/user/UID systemctl --user try-restar
 ```
 
 - `try-restart`, so a stopped or disabled unit stays stopped.
-- `runuser`, not `systemctl --user -M USER@`: `-M` needs systemd 248 and
-  Debian 11 (247) can still install the package. One path for every version.
+- `runuser`, not `systemctl --user -M USER@`: `-M` needs systemd 248. One
+  path for every version; no minimum systemd version is declared in the
+  package. Supported platforms (maintainer, 2026-12-14): Debian 12 and
+  Ubuntu 24.04 or later.
+- The restart blocks (no `--no-block`): failures stay visible.
 - A failed restart prints `WARNING` on stderr and never fails the script (set
   -e is on; a failed postinst leaves the package half-configured).
 - Never restart `homedrive-nautilus`/Nautilus (no extension reload;

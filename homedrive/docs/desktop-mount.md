@@ -41,6 +41,12 @@ is not restarted; run `nautilus -q` to load a new extension.
 
 From a checkout, see [Checkout install](#checkout-install).
 
+## Supported platforms
+
+Debian 12 and Ubuntu 24.04 or later. The package declares no minimum systemd
+version. The postinst restart waits for each user's unit to stop (up to 45 s per
+user while uploads flush) so that a failure is visible.
+
 ## Token
 
 The token file is private to homedrive: never `~/.config/rclone/rclone.conf`,
