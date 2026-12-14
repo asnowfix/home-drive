@@ -690,10 +690,14 @@ the link-file lookups call `g.remote.NewObject` directly and are not shortcut.
 
 **What "fresh" means.** `destFree(p)` is true only when all of these hold:
 
-1. The folder of `p` was listed through `GuardFs.List` at most `dir_cache_time` ago
-   (default 5 min: the VFS's own directory cache lifetime, passed by the mounter), and no
-   name of that listing is `p`. The age counts from the start of the listing. `ListR` is
-   not recorded (the VFS does not use it, and its batches do not say when a folder is
+1. The folder of `p` was listed through `GuardFs.List` at most 1 minute ago, and no name
+   of that listing is `p`. The bound is the constant `destMaxAge` (1 min, the
+   maintainer's decision on #308), applied as `min(dir_cache_time, destMaxAge)`: the
+   mounter passes the VFS directory cache time (default 5 min), so the default bound is
+   exactly 1 min and a shorter `dir_cache_time` would win. Why 1 min and not the cache
+   time: a failed `changes.list` poll drops that interval's changes silently (condition
+   4), so the age of the listing is the only real limit. The age counts from the start
+   of the listing. `ListR` is not recorded (the VFS does not use it, and its batches do not say when a folder is
    complete).
 2. Nothing was reported or written in the folder since. Every `ChangeNotify` path
    (`forward`) and every `InjectChange` drops the record of the folder that holds the
@@ -717,7 +721,8 @@ the link-file lookups call `g.remote.NewObject` directly and are not shortcut.
    again, the `Move` is refused exactly as in 5.5. `unknownDests` itself is unchanged.
 
 Without `withBounds` (no breaker, no clock) the shortcut is off. The same holds when
-`dir_cache_time` is 0.
+`dir_cache_time` is 0 (no bound) and when the poll is off (`poll_interval` 0: condition 3
+fails, whatever the bound).
 
 **Writes GuardFs makes.** Before each call that can create a name (`Move` to `to` and to
 the shown name, `Copy`, `Mkdir`, `DirMove`), the name is added to the folder's record, so
@@ -759,11 +764,12 @@ between the listing and the move, bounded by:
 
 - about `poll_interval` (30 s) plus Drive's own latency in publishing a change, while the
   poll works, since the next poll reports the change and drops the record;
-- `dir_cache_time` (5 min) at most, if a poll fails silently (see condition 4: those
-  changes are lost to the feed) or Drive is slow to report.
+- 1 minute (`destMaxAge`) at most otherwise, if a poll fails silently (see condition 4:
+  those changes are lost to the feed) or Drive is slow to report.
 
-This is the trust the VFS already places in the same listing: for that long `ls` shows
-the name as free too. `TestDestShortcut_CreatedOnDriveAfterTheListing` pins the
+So the window is a few hundred ms before this change, up to about 30 s while the poll
+works, and at most 1 min in the worst case. The VFS itself shows the name as free for up
+to `dir_cache_time` (5 min), so this is a tighter trust than the VFS's own. `TestDestShortcut_CreatedOnDriveAfterTheListing` pins the
 behaviour: before the report the lookup answers "not found", after it Drive is asked.
 
 **Not established.** The saving on real Drive has not been measured; the maintainer's

@@ -283,8 +283,7 @@ same host), so a selection moved in the file manager, which moves files one at a
 takes seconds.
 
 From 0.2.0~rc5 the first call is skipped when homedrive already knows the answer: the
-destination folder was listed through the mount within the last 5 minutes (the VFS
-directory cache time), the name is not in that listing, nothing was reported or written
+destination folder was listed through the mount within the last minute, the name is not in that listing, nothing was reported or written
 in the folder since, the Drive change poll (`poll_interval`, 30 s by default) is
 running, and Drive is reachable. The move then costs one Drive call. In every other case
 it costs two, as before. The saving on real Drive is expected to be about half the time
@@ -294,7 +293,9 @@ Trade-off: if someone else creates a file with the same name in that folder on D
 within the last few seconds and the poll has not reported it yet, the move succeeds and
 Drive holds two files with that name (Drive allows it). This window existed before, for
 the few hundred milliseconds between the two calls. It is now as long as the listing is
-old: about the poll interval while the poll works, 5 minutes at most. Design details and
+old: about the poll interval (30 s) while the poll works, 1 minute at most. The
+1-minute cap is the maintainer's choice: a failed Drive change poll drops that
+interval's changes without a trace, so the age of the listing is the real limit. Design details and
 memory bounds (under 1 MB for typical names): [`design/desktop-guardfs.md`](design/desktop-guardfs.md)
 section 5.10.
 

@@ -23,11 +23,19 @@ import (
 // what the VFS itself already believes of the folder (its own directory cache
 // is built from the same listing).
 
-// withDestListing enables the shortcut for listings up to maxAge old (the VFS
-// dir-cache time). It needs withBounds (the breaker and the clock); without
-// both it is off.
-func withDestListing(maxAge time.Duration) guardOption {
-	return func(g *guardOptions) { g.destAge = maxAge }
+// destMaxAge caps how old a listing may be and still answer a lookup. A
+// failed changes.list poll loses that interval's changes without a trace
+// (desktop-guardfs.md 5.10), so age is the real limit; the maintainer chose
+// 1 minute (#308), twice the default poll interval.
+const destMaxAge = time.Minute
+
+// withDestListing enables the shortcut for listings up to min(dirCacheTime,
+// destMaxAge) old: the VFS dir-cache time bounds what the VFS itself trusts.
+// 0 or less turns it off. It needs withBounds (the breaker and the clock);
+// without both it is off. Independently, the shortcut is off while the poll
+// is not running (destFree).
+func withDestListing(dirCacheTime time.Duration) guardOption {
+	return func(g *guardOptions) { g.destAge = min(dirCacheTime, destMaxAge) }
 }
 
 // destFree reports whether the name p is known to be free on Drive, so that

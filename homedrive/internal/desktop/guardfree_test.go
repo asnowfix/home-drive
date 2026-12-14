@@ -15,7 +15,7 @@ import (
 // Move on the GuardFs, as rclone's (*File).rename does; the same two calls
 // through a real VFS are in guardfree_rclone_test.go.
 
-const freeAge = 5 * time.Minute
+const freeAge = destMaxAge // what withDestListing allows when dir_cache_time is longer
 
 // freeRig is a boundedRig with the shortcut on and a Drive poll the test
 // controls.
@@ -152,6 +152,8 @@ func TestDestShortcut_Cases(t *testing.T) {
 		{"name in the listing, other case", func(r *freeRig) { r.ready() }, "dst/A.TXT", false},
 		{"folder never listed", func(r *freeRig) { r.ready() }, "other/new.txt", false},
 		{"never listed at all", func(r *freeRig) { r.feed(30 * time.Second) }, "dst/new.txt", false},
+		{"listing 59 s old", func(r *freeRig) { r.ready(); r.clk.Advance(59 * time.Second) }, "dst/new.txt", true},
+		{"listing 61 s old", func(r *freeRig) { r.ready(); r.clk.Advance(61 * time.Second) }, "dst/new.txt", false},
 		{"listing at the bound", func(r *freeRig) { r.ready(); r.clk.Advance(freeAge) }, "dst/new.txt", true},
 		{"listing past the bound", func(r *freeRig) { r.ready(); r.clk.Advance(freeAge + time.Millisecond) }, "dst/new.txt", false},
 		{"feed never registered", func(r *freeRig) { r.list("dst") }, "dst/new.txt", false},
@@ -449,5 +451,33 @@ func TestDestShortcut_NeedsBounds(t *testing.T) {
 	}
 	if g.destFree("dst/new.txt") {
 		t.Error("shortcut on without bounds")
+	}
+}
+
+// The bound is the VFS dir-cache time, but never more than a minute; a
+// dir-cache time of 0 (or less) switches the shortcut off.
+func TestWithDestListing_Bound(t *testing.T) {
+	tests := []struct {
+		name string
+		in   time.Duration
+		want time.Duration
+	}{
+		{"default dir-cache time", 5 * time.Minute, time.Minute},
+		{"exactly a minute", time.Minute, time.Minute},
+		{"shorter dir-cache time", 30 * time.Second, 30 * time.Second},
+		{"zero", 0, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var o guardOptions
+			withDestListing(tc.in)(&o)
+			if o.destAge != tc.want {
+				t.Errorf("bound = %v, want %v", o.destAge, tc.want)
+			}
+			g := NewGuardFs(context.Background(), newFakeDriveFs(), withBounds(remoteOptions{CallTimeout: time.Minute}), withDestListing(tc.in))
+			if (g.names != nil) != (tc.want > 0) {
+				t.Errorf("record set present = %v, want %v", g.names != nil, tc.want > 0)
+			}
+		})
 	}
 }
