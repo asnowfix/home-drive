@@ -135,7 +135,7 @@ func TestFlushUploads_Cases(t *testing.T) {
 			wantDone:    true,
 			wantMaxWait: timeout / 2,
 			wantMsg:     msgHeld,
-			wantAttrs:   map[string]any{"held_open": true, "dirty": float64(0)},
+			wantAttrs:   map[string]any{"held_open": true, "dirty_metadata": float64(0), "dirty_queued": float64(0)},
 		},
 		{
 			name:        "DirtyTimesOutWithCounts",
@@ -157,6 +157,24 @@ func TestFlushUploads_Cases(t *testing.T) {
 			wantMinWait: timeout,
 			wantMsg:     msgPending,
 			wantAttrs:   map[string]any{"dirty_queued": float64(1), "dirty_in_progress": float64(0)},
+		},
+		{
+			// A file open for write: dirty in the metadata, not queued.
+			name:        "OpenForWriteWaitsAndLogsMetadataCount",
+			states:      []FlushState{{DirtyMetadata: 1, Busy: true}},
+			wantMinWait: timeout,
+			wantMsg:     msgPending,
+			wantAttrs: map[string]any{
+				"dirty_metadata": float64(1), "dirty_queued": float64(0),
+				"dirty_in_progress": float64(0), "held_open": true,
+			},
+		},
+		{
+			name:        "MetadataDrainsEarly",
+			states:      []FlushState{{DirtyMetadata: 2, Busy: true}, {DirtyMetadata: 1, Busy: true}, {Busy: true}},
+			wantDone:    true,
+			wantMaxWait: timeout,
+			wantMsg:     msgHeld,
 		},
 	}
 	for _, tc := range tests {

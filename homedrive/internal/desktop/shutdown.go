@@ -17,16 +17,26 @@ type FlushState struct {
 	UploadsQueued int
 	// UploadsInProgress counts uploads running right now.
 	UploadsInProgress int
+	// DirtyMetadata counts items whose cache metadata file says Dirty (or
+	// cannot be judged). rclone saves Dirty at the first write, so this
+	// includes a file still open for write, which the upload queue does not
+	// show until it closes.
+	DirtyMetadata int
 	// Busy is true while any cache item is open or dirty. rclone exposes no
 	// public count of open items, so this is a flag, not a number.
 	Busy bool
 }
 
-// Dirty is the number of items that still need an upload.
-func (s FlushState) Dirty() int { return s.UploadsQueued + s.UploadsInProgress }
+// Dirty is the number of items that still need an upload, by either signal.
+// The two overlap (a queued item is also dirty in the metadata), so this is a
+// "wait while non-zero" figure, not a count of distinct files. It is zero only
+// when the queue is empty and no metadata says Dirty, so a lagging signal
+// (an upload just finished but its metadata still says Dirty) can only
+// lengthen the wait, never end it early.
+func (s FlushState) Dirty() int { return s.UploadsQueued + s.UploadsInProgress + s.DirtyMetadata }
 
 // HeldOpen reports whether files are held open with nothing left to upload:
-// read-only opens, or a file open for write that has not been closed yet.
+// read-only opens only, since an open writer is dirty from its first write.
 func (s FlushState) HeldOpen() bool { return s.Busy && s.Dirty() == 0 }
 
 // flushPoll is how often the flush wait re-reads the cache state.
@@ -93,10 +103,11 @@ func Shutdown(m Mount, n Notifier, flushTimeout time.Duration, log *slog.Logger)
 }
 
 // FlushUploads waits up to timeout for dirty items to upload and reports
-// whether none is left. Files merely held open (a viewer on a PDF) are not
-// waited for: they cannot be flushed, only the unmount's lazy fallback deals
-// with them. The log says which of the two is the case, with counts and never
-// file names.
+// whether none is left. Dirty means queued or uploading, or marked Dirty in
+// the cache metadata (which covers a file open for write after its first
+// write). Files held open read-only (a viewer on a PDF) are not waited for:
+// they hold nothing to flush, and only the unmount's lazy fallback deals with
+// them. The log says which case applies, with counts and never file names.
 //
 // It polls the cache state itself instead of calling rclone's
 // VFS.WaitForWriters (#309): that one counts read-only opens as "in use" and,
@@ -142,11 +153,12 @@ func flushUploads(m Mount, timeout, poll time.Duration, log *slog.Logger) bool {
 	case st.Dirty() > 0:
 		log.Warn("uploads still pending at flush timeout; dirty items stay in the cache and re-upload at next start",
 			"op", "shutdown", "duration_ms", timeout.Milliseconds(),
-			"dirty_queued", st.UploadsQueued, "dirty_in_progress", st.UploadsInProgress)
+			"dirty_metadata", st.DirtyMetadata, "dirty_queued", st.UploadsQueued,
+			"dirty_in_progress", st.UploadsInProgress, "held_open", st.Busy)
 		return false
 	case st.HeldOpen():
 		log.Info("files held open, nothing to upload; not waiting",
-			"op", "shutdown", "dirty", 0, "held_open", true)
+			"op", "shutdown", "dirty_metadata", 0, "dirty_queued", 0, "dirty_in_progress", 0, "held_open", true)
 	}
 	return true
 }

@@ -77,8 +77,8 @@ mode unaffected):
 |---|---|
 | `homedrive mount` handles SIGTERM and SIGINT through `signal.NotifyContext`, and a clean stop exits 0. | `cmd/homedrive/mount.go` |
 | homedrive is the only sd_notify sender, because it calls `MountPoint.Mount` rather than rclone's cobra command. It sends `READY=1` after the mount **and** the control socket are up. | `internal/desktop/notify.go`, `run.go` |
-| On SIGTERM, `serve` runs in this order: 1. `ctl.stop` (pinner ≤ 2 s, then control server ≤ 2 s); 2. `Shutdown`, which sends **`STOPPING=1` only then**; 3. the flush wait, bounded by `shutdown.flush_timeout` (default **30 s**) and only while an upload is queued or running (`FlushUploads`, #309); 4. `Unmount`; 5. on EBUSY, `fusermount3 -u -z`; 6. a wait of ≤ 5 s for the FUSE loop; 7. `VFS.Shutdown`. | `run.go`, `shutdown.go`, `control.go`, `pins/service.go` |
-| rclone counts an item as in use when it is **open or dirty** (`item.opens != 0 \|\| item.info.Dirty`), and `VFS.WaitForWriters` waits on that count, then logs `vfs.cache.Dump()` (file names, plain text) on timeout. homedrive does not call it: `FlushUploads` polls `VFS.Stats()` (`uploadsQueued`, `uploadsInProgress`) and `VFS.Busy()`, so a held-open file costs no wait and nothing unstructured reaches the journal (#309). | rclone `vfs/vfscache/item.go:173`, `vfs/vfs.go` |
+| On SIGTERM, `serve` runs in this order: 1. `ctl.stop` (pinner ≤ 2 s, then control server ≤ 2 s); 2. `Shutdown`, which sends **`STOPPING=1` only then**; 3. the flush wait, bounded by `shutdown.flush_timeout` (default **30 s**) and only while an item is dirty: queued or uploading, or marked `Dirty` in the cache metadata, which includes a file open for write (`FlushUploads`, #309); 4. `Unmount`; 5. on EBUSY, `fusermount3 -u -z`; 6. a wait of ≤ 5 s for the FUSE loop; 7. `VFS.Shutdown`. | `run.go`, `shutdown.go`, `control.go`, `pins/service.go` |
+| rclone counts an item as in use when it is **open or dirty** (`item.opens != 0 \|\| item.info.Dirty`), and `VFS.WaitForWriters` waits on that count, then logs `vfs.cache.Dump()` (file names, plain text) on timeout. homedrive does not call it: `FlushUploads` polls `VFS.Stats()` (`uploadsQueued`, `uploadsInProgress`), the items marked `Dirty` in the cache metadata (`cacheprobe`; rclone saves `Dirty` at the first write, so an open writer shows up there and not in the queue), and `VFS.Busy()`. A read-only open costs no wait and nothing unstructured reaches the journal (#309). | rclone `vfs/vfscache/item.go:173`, `vfs/vfs.go` |
 | An external unmount triggers a flush, an exit with `ErrMountEnded` (non-zero), and a remount by `Restart=on-failure`. | `run.go` `serve` |
 | The start-up checks run before anything is mounted. A mount point that answers **ENOTCONN** (a stale FUSE mount) is refused with a `fusermount3 -u -z` hint, and the error does not wrap ENOTCONN. | `run.go` `startupChecks`, `checks_mount.go` |
 | The runtime dir is `$XDG_RUNTIME_DIR/home-drive`, else `<state dir>/run`, created with `MkdirAll(0700)`. `control.Prepare` refuses `mode & 0077 != 0` and socket paths over 107 bytes, and takes a discovery lock. | `paths.go`, `control/runtime.go` |
@@ -180,7 +180,7 @@ How this differs from the desktop-mode.md 9.1 sketch:
   - control server: up to 2 s.
 
   After `STOPPING=1`:
-  - flush: 30 s, only while an upload is queued or running;
+  - flush: 30 s, only while an item is dirty (queued, uploading, or open for write);
   - unmount: about 1 s;
   - lazy unmount: about 1 s;
   - FUSE loop wait: up to 5 s;
