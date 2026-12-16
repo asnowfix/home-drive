@@ -655,7 +655,20 @@ text and the reason for each directive are in
   breaks it; in a user manager several other options imply it.
 - **Packaging:** the `homedrive` `.deb` installs the unit disabled in
   `/usr/lib/systemd/user/` (not a conffile) and `Recommends: fuse3`.
-  `postinst.sh` does not touch user managers.
+  On `configure` (install, upgrade and downgrade alike) `postinst.sh` runs
+  `systemctl try-restart` on the NAS system units and, for each running user
+  manager, on `homedrive-desktop.service` (#304; maintainer decision
+  2026-12-11), so a running agent never keeps the previous binary. `try-restart`
+  leaves a stopped or disabled unit stopped, and a failed restart only prints
+  a warning. The user manager is reached with
+  `runuser -u <user> -- env XDG_RUNTIME_DIR=/run/user/<uid> systemctl --user`,
+  not `systemctl --user -M <user>@` (systemd 248+). `homedrive-nautilus` is
+  not restarted (Nautilus cannot reload an extension).
+  Consequences: the restart unmounts `~/HomeDrive`, so files open in
+  applications get I/O errors until the mount is back; dirty files in the VFS
+  cache survive and upload after the restart
+  (`TestGuardRealVFS_RestartUploadsDirty`); and the stop waits for the flush,
+  up to `shutdown.flush_timeout` (30 s) per user.
 
 - `WantedBy=graphical-session.target` starts it when GNOME brings the session up;
   `PartOf=` stops it when the session target stops at logout.

@@ -115,8 +115,10 @@ flush and unmount) and no `RuntimeDirectory=` (systemd's default mode 0755 fails
 the agent's 0700 check, and removing the dir at stop deletes `desktop.json`).
 `TimeoutStopSec` must stay above `shutdown.flush_timeout` + 11 s.
 
-`postinst.sh` must not touch user managers: no `systemctl --global enable`, no
-`--user` calls. The docs tell users to run `systemctl --user daemon-reload`.
+`postinst.sh` never enables or starts a user unit (no `systemctl --global
+enable`); users run `systemctl --user daemon-reload` themselves. It does
+`try-restart` the unit in each running user manager on `configure` (#304, see
+"postinst.sh" below).
 Docs send checkout users to a drop-in (`systemctl --user edit`), never to an
 edit of the unit. The D0 unit (`homedrive-desktop-rclone.service`) has an
 `ExecCondition=` that skips it when the homedrive cache marker exists; keep it.
@@ -205,6 +207,32 @@ set -e
 sysctl --system
 systemctl daemon-reload
 ```
+
+On `configure` only (dpkg passes it for install, upgrade and downgrade; the
+maintainer decided on 2026-12-11 that all three restart running services), it
+then restarts what is running (#304):
+
+```sh
+systemctl try-restart 'homedrive@*.service' homedrive.service
+# per running user manager (loginctl list-users, systemctl is-active user@UID.service):
+runuser -u USER -- env XDG_RUNTIME_DIR=/run/user/UID systemctl --user try-restart homedrive-desktop.service
+```
+
+- `try-restart`, so a stopped or disabled unit stays stopped.
+- `runuser`, not `systemctl --user -M USER@`: `-M` needs systemd 248. One
+  path for every version; no minimum systemd version is declared in the
+  package. Supported platforms (maintainer, 2026-12-14): Debian 12 and
+  Ubuntu 24.04 or later.
+- The restart blocks (no `--no-block`): failures stay visible.
+- A failed restart prints `WARNING` on stderr and never fails the script (set
+  -e is on; a failed postinst leaves the package half-configured).
+- Never restart `homedrive-nautilus`/Nautilus (no extension reload;
+  `nautilus -q` closes windows). `nautilus-postinst.sh` only prints a hint.
+- A desktop stop waits for the upload flush, up to 45 s per user
+  (`TimeoutStopSec`).
+- Tested without touching the host: `linux/postinst_test.go` runs the script
+  under `sh` with a PATH holding only recording stubs. Keep it that way; never
+  run the real postinst or systemctl in a test.
 
 Must be idempotent — running it twice should not error. Notably absent:
 no `/etc/homedrive` directory creation (config is per-user, created by the
