@@ -58,9 +58,13 @@ func (r RcloneMounter) Mount(ctx context.Context, spec Spec) (Mount, error) {
 	}
 	// The VFS uploads through this Fs: GuardFs is the seam where homedrive
 	// sees an upload before it happens (desktop-conflicts.md section 5).
-	guard := NewGuardFs(ctx, f, withBounds(remoteOptions{CallTimeout: spec.CallTimeout, Log: slog.Default()}))
-	audit := guard.openAudit(spec.StateDir)
 	vopt := vfsOptions(spec)
+	// A move's destination lookup is answered from a listing no older than
+	// the VFS's own directory cache (guardfree.go).
+	guard := NewGuardFs(ctx, f,
+		withBounds(remoteOptions{CallTimeout: spec.CallTimeout, Log: slog.Default()}),
+		withDestListing(time.Duration(vopt.DirCacheTime)))
+	audit := guard.openAudit(spec.StateDir)
 	mp := mountlib.NewMountPoint(mountFn, spec.MountPoint, guard, mountOptions(spec), vopt)
 	// Mount (not mountlib's cobra command): that command would notify
 	// systemd and install its own signal handling; homedrive owns both.

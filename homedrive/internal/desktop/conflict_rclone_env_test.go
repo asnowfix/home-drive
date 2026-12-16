@@ -75,6 +75,8 @@ type realEnv struct {
 	ev       *stampedEvents
 	v        *vfs.VFS
 	probe    *cacheprobe.Probe
+	// guardOpts are given to NewGuardFs (none by default: no bounds).
+	guardOpts []guardOption
 }
 
 // newRealEnv mounts nothing: it builds the VFS the mounter builds, without
@@ -97,14 +99,14 @@ func newRealEnvProd(t *testing.T, seed map[string]string) *realEnv {
 }
 
 // newRealEnvTimed overrides HandleCaching and WriteBack when non-zero.
-func newRealEnvTimed(t *testing.T, seed map[string]string, handleCaching, writeBack time.Duration) *realEnv {
+func newRealEnvTimed(t *testing.T, seed map[string]string, handleCaching, writeBack time.Duration, guardOpts ...guardOption) *realEnv {
 	t.Helper()
 	sandbox := t.TempDir()
 	home := filepath.Join(sandbox, "home")
 	for _, k := range []string{"HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"} {
 		t.Setenv(k, home)
 	}
-	e := &realEnv{t: t, remote: filepath.Join(sandbox, "remote"), cacheDir: filepath.Join(sandbox, "cache")}
+	e := &realEnv{t: t, remote: filepath.Join(sandbox, "remote"), cacheDir: filepath.Join(sandbox, "cache"), guardOpts: guardOpts}
 	e.spec = Spec{
 		Remote: e.remote, TokenFile: filepath.Join(sandbox, "cfg", "rclone.conf"), CacheDir: e.cacheDir,
 		CacheMaxSize: 1 << 30, CacheMaxAge: noAgeLimit, CachePoll: time.Minute, PollInterval: time.Minute,
@@ -140,7 +142,7 @@ func (e *realEnv) start(guarded bool) {
 	ctx := context.Background()
 	var f rclonefs.Fs = e.fs
 	if guarded {
-		e.g = NewGuardFs(ctx, e.fs)
+		e.g = NewGuardFs(ctx, e.fs, e.guardOpts...)
 		e.g.setConflictSinks(e.ev, nil)
 		f = e.g
 	}
