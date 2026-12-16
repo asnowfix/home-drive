@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os/exec"
 	"sync"
-	"time"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
 
@@ -173,14 +172,28 @@ type rcloneMount struct {
 	mp    *mountlib.MountPoint
 	guard *GuardFs
 	audit io.Closer // the audit log, nil when it could not be opened
+	dirty dirtyTracker
 }
 
 // Guard returns the GuardFs the VFS runs over (see guardProvider).
 func (m *rcloneMount) Guard() *GuardFs { return m.guard }
 
-func (m *rcloneMount) Busy() bool { return m.mp.VFS.Busy() }
-
-func (m *rcloneMount) WaitForWriters(timeout time.Duration) { m.mp.VFS.WaitForWriters(timeout) }
+// FlushState reads the write-back queue through VFS.Stats() (diskCache
+// uploadsQueued / uploadsInProgress), the items marked Dirty in the cache
+// metadata (diskCache pathMeta, see dirtyTracker; this covers a file open for
+// write) and the open-or-dirty flag from VFS.Busy(). All are public and
+// log-free; VFS.WaitForWriters is not used (see FlushUploads).
+func (m *rcloneMount) FlushState() FlushState {
+	var st FlushState
+	if dc, ok := m.mp.VFS.Stats()["diskCache"].(rc.Params); ok {
+		st.UploadsQueued, _ = dc["uploadsQueued"].(int)
+		st.UploadsInProgress, _ = dc["uploadsInProgress"].(int)
+		pathMeta, _ := dc["pathMeta"].(string)
+		st.DirtyMetadata = m.dirty.count(pathMeta)
+	}
+	st.Busy = st.Dirty() > 0 || m.mp.VFS.Busy()
+	return st
+}
 
 // Unmount calls the binding's unmount directly: MountPoint.Unmount would shut
 // the VFS down even when the unmount fails with EBUSY, before the lazy
