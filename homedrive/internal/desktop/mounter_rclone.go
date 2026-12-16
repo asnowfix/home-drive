@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/asnowfix/home-drive/homedrive/internal/desktop/control"
 
