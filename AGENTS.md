@@ -200,6 +200,12 @@ the user says so; brief dispatched agents the same way. To exercise a build
 against real Drive, run a separate, isolated instance. Procedure and
 pitfalls: `homedrive/docs/live-testing.md`.
 
+Local development on a host where the `homedrive` package is installed
+requires the packaged services (`homedrive-desktop.service`,
+`homedrive@<user>.service`) to be stopped and disabled first, so a local
+build never runs next to them (commands in `live-testing.md`, "Developing on
+a host with the package installed"). Ask the user before stopping them.
+
 ## Legal documents (published copy must stay in sync)
 
 `homedrive/docs/legal/privacy-policy.md` and `terms-of-service.md` are the
