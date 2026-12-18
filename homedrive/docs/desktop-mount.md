@@ -289,6 +289,26 @@ itself.
 If you tried a copy of this file under `~/.local/share/mime/packages/`, remove it
 and run `update-mime-database ~/.local/share/mime` before installing the package.
 
+#### Google's own icons (optional, per user)
+
+The package cannot ship Google's Docs, Sheets or Slides icons: they are Google
+trademarks. `homedrive/scripts/google-icons.py` downloads them from the Drive
+icon service onto your machine, for your own desktop only:
+
+```sh
+python3 -I homedrive/scripts/google-icons.py install   # then F5 in Files
+python3 -I homedrive/scripts/google-icons.py remove
+```
+
+It covers every suffix except `.glink.html`, which keeps the HTML icon. GTK
+tries all the icon names of a file type in one theme before it moves to the
+next theme, so an icon in `~/.local/share/icons/hicolor` would lose to your
+theme's generic office icon. The script therefore writes into your copy of the
+first theme in your icon theme's chain that has `NxN/mimetypes` folders (for
+Yaru: `~/.local/share/icons/Yaru/{16x16,32x32,48x48,256x256}/mimetypes`). Run
+`install` again after changing icon theme. A theme that only has small mimetype
+folders, such as Adwaita (16 px only), shows the 16 px icon scaled up.
+
 ## What a move or rename costs
 
 Moving or renaming a file in the mount is two serial Drive calls for rclone: one to see
