@@ -37,10 +37,14 @@ systemctl daemon-reload
 # leaves the package half-configured, the same trade as the check above, and
 # the new binary is installed either way.
 if [ "${1:-configure}" = configure ]; then
-	# NAS mode: system units. The glob matches the loaded instances.
-	if ! systemctl try-restart 'homedrive@*.service' homedrive.service; then
+	# NAS mode: system units. The package ships only the template
+	# homedrive@.service. The pattern matches the loaded instances and exits 0
+	# when none is loaded; naming a unit that does not exist (an untemplated
+	# homedrive.service) would fail with "Unit ... not found" on every host
+	# without it, and print a false warning.
+	if ! systemctl try-restart 'homedrive@*.service'; then
 		echo "WARNING: could not restart the homedrive system services; restart them by hand:" >&2
-		echo "             sudo systemctl try-restart 'homedrive@*.service' homedrive.service" >&2
+		echo "             sudo systemctl try-restart 'homedrive@*.service'" >&2
 	fi
 
 	# Desktop mode: the user unit lives in each user's own manager, which a
@@ -52,10 +56,18 @@ if [ "${1:-configure}" = configure ]; then
 	# cannot reload an extension and `nautilus -q` would close the user's
 	# windows (see nautilus-postinst.sh for the hint it prints). Stopping the
 	# unit waits for the upload flush, up to 45 s (TimeoutStopSec) per user.
+	# The root daemon-reload above does not reach user managers: each one is
+	# reloaded first, or it keeps the unit file it loaded before the upgrade
+	# (systemd then warns "changed on disk" and restarts the old definition).
 	if command -v loginctl >/dev/null 2>&1; then
 		loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
 			[ -n "$uid" ] && [ -n "$user" ] || continue
 			systemctl is-active --quiet "user@$uid.service" || continue
+			if ! runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+				systemctl --user daemon-reload </dev/null; then
+				echo "WARNING: could not reload the systemd user manager of $user; as that user run:" >&2
+				echo "             systemctl --user daemon-reload" >&2
+			fi
 			if ! runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
 				systemctl --user try-restart homedrive-desktop.service </dev/null; then
 				echo "WARNING: could not restart homedrive-desktop.service for $user; as that user run:" >&2

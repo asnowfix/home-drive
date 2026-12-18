@@ -69,7 +69,7 @@ func runPostinst(t *testing.T, users, inactive, fail string, args ...string) (ca
 const (
 	callSysctl  = "sysctl --system"
 	callReload  = "systemctl daemon-reload"
-	callNAS     = "systemctl try-restart homedrive@*.service homedrive.service"
+	callNAS     = "systemctl try-restart homedrive@*.service"
 	callList    = "loginctl list-users --no-legend"
 	desktopUnit = "homedrive-desktop.service"
 )
@@ -77,6 +77,8 @@ const (
 func userCalls(uid, user string) []string {
 	return []string{
 		"systemctl is-active --quiet user@" + uid + ".service",
+		"runuser -u " + user + " -- env XDG_RUNTIME_DIR=/run/user/" + uid +
+			" systemctl --user daemon-reload",
 		"runuser -u " + user + " -- env XDG_RUNTIME_DIR=/run/user/" + uid +
 			" systemctl --user try-restart " + desktopUnit,
 	}
@@ -126,6 +128,7 @@ func TestPostinst_FailedRestartWarns(t *testing.T) {
 	}{
 		{"NASUnits", "try-restart homedrive@", "could not restart the homedrive system services", true},
 		{"DesktopUnit", "--user try-restart", "could not restart homedrive-desktop.service for alice", true},
+		{"UserReload", "--user daemon-reload", "could not reload the systemd user manager of alice", true},
 		{"UserManagerCheck", "is-active", "", false},
 	}
 	for _, tc := range tests {

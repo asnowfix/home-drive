@@ -213,12 +213,21 @@ maintainer decided on 2026-12-11 that all three restart running services), it
 then restarts what is running (#304):
 
 ```sh
-systemctl try-restart 'homedrive@*.service' homedrive.service
+systemctl try-restart 'homedrive@*.service'
 # per running user manager (loginctl list-users, systemctl is-active user@UID.service):
+runuser -u USER -- env XDG_RUNTIME_DIR=/run/user/UID systemctl --user daemon-reload
 runuser -u USER -- env XDG_RUNTIME_DIR=/run/user/UID systemctl --user try-restart homedrive-desktop.service
 ```
 
 - `try-restart`, so a stopped or disabled unit stays stopped.
+- Only the `homedrive@*.service` pattern on the system side: a pattern that
+  matches nothing exits 0, but a named unit that does not exist fails with
+  "Unit ... not found" and prints a false warning. The user unit
+  `homedrive.service` (`make install-user`) runs `~/.local/bin/homedrive`, not
+  the package binary, so the postinst does not restart it.
+- Reload each user manager before its restart: the root `daemon-reload` does
+  not reach user managers, which otherwise keep the unit file loaded before
+  the upgrade ("changed on disk").
 - `runuser`, not `systemctl --user -M USER@`: `-M` needs systemd 248. One
   path for every version; no minimum systemd version is declared in the
   package. Supported platforms (maintainer, 2026-12-14): Debian 12 and
