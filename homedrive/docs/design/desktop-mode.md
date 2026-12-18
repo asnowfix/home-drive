@@ -657,7 +657,8 @@ text and the reason for each directive are in
   `/usr/lib/systemd/user/` (not a conffile) and `Recommends: fuse3`.
   On `configure` (install, upgrade and downgrade alike) `postinst.sh` runs
   `systemctl try-restart` on the NAS system units and, for each running user
-  manager, on `homedrive-desktop.service` (#304; maintainer decision
+  manager, `systemctl --user daemon-reload` then `try-restart` on
+  `homedrive-desktop.service` (#304; maintainer decision
   2026-12-11), so a running agent never keeps the previous binary. `try-restart`
   leaves a stopped or disabled unit stopped, and a failed restart only prints
   a warning. The user manager is reached with
