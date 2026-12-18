@@ -6,6 +6,33 @@ Two agents on one `local_root` race each other's journal (loop prevention,
 PLAN.md section 7.3; `.old.<N>` numbering, section 11), so never install,
 enable or start a second one there.
 
+## Developing on a host with the package installed
+
+The `homedrive` package installs `/usr/bin/homedrive`, the system template
+`homedrive@.service` (NAS mode) and the user unit `homedrive-desktop.service`
+(desktop mode, `/usr/lib/systemd/user/`). A local build on the same host
+(`make install-user`, which runs `~/.local/bin/homedrive` from
+`~/.config/systemd/user/homedrive.service`, or `homedrive run` and
+`homedrive mount` started by hand) must not run next to them: the two would
+share the mount point, the cache directory or the `local_root`, and you could
+not tell which binary produced a log line or a Drive change.
+
+Before developing, stop and disable the packaged services:
+
+```sh
+systemctl --user disable --now homedrive-desktop.service
+sudo systemctl disable --now 'homedrive@<user>.service'   # if NAS mode is set up
+systemctl --user list-units 'homedrive*'; systemctl list-units 'homedrive*'   # nothing running
+```
+
+A disabled, stopped unit stays stopped when the package is upgraded (the
+postinst only uses `try-restart`, #304), so installing a new release candidate
+does not bring it back. When you are done, stop the local build and re-enable
+the packaged unit (`systemctl --user enable --now homedrive-desktop.service`).
+
+Agents: stopping or disabling the installed services touches the live agent,
+so ask the maintainer first.
+
 ## Exercising a build with an isolated instance
 
 1. Build the branch under test into a scratch directory (`go build -o
