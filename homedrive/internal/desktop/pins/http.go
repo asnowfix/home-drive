@@ -27,10 +27,13 @@ type pathsRequest struct {
 	Paths []string `json:"paths"`
 }
 
-// RegisterHandlers registers POST /v1/pin and POST /v1/unpin on srv and adds
-// the pin fields and the "pin" and "download_queued" feature tokens to the
-// GET /v1/mount document.
+// RegisterHandlers registers GET /v1/pins, POST /v1/pin and POST /v1/unpin
+// on srv and adds the pin fields and the "pin" and "download_queued" feature
+// tokens to the GET /v1/mount document.
 func (s *Service) RegisterHandlers(srv *control.Server) error {
+	if err := srv.Handle(http.MethodGet, "/v1/pins", http.HandlerFunc(s.handlePins)); err != nil {
+		return err
+	}
 	if err := srv.Handle(http.MethodPost, "/v1/pin", http.HandlerFunc(s.handlePin)); err != nil {
 		return err
 	}
@@ -65,6 +68,20 @@ func readBatch(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 		return req.Paths, true
 	}
 	return nil, false
+}
+
+// handlePins serves GET /v1/pins: the pinned roots with their sizes, their
+// total and the pin limit (#326). The total is summed from the same snapshot
+// as the list, so the two always agree.
+func (s *Service) handlePins(w http.ResponseWriter, _ *http.Request) {
+	roots := s.RootSizes()
+	var total int64
+	for _, r := range roots {
+		total += r.Bytes
+	}
+	control.WriteJSON(w, http.StatusOK, map[string]any{
+		"pins": roots, "pinned_bytes": total, "pin_limit_bytes": s.LimitBytes(),
+	})
 }
 
 func (s *Service) handlePin(w http.ResponseWriter, r *http.Request) {

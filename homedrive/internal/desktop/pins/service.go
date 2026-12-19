@@ -179,6 +179,24 @@ func (s *Service) Roots() []string {
 	return out
 }
 
+// RootSize is one pinned root and the size recorded when it was pinned.
+type RootSize struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
+// RootSizes returns the pinned roots with their sizes, sorted by path.
+func (s *Service) RootSizes() []RootSize {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]RootSize, 0, len(s.roots))
+	for p, n := range s.roots {
+		out = append(out, RootSize{Path: p, Bytes: n})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
 // PinState reports whether the mount-relative path is pinned itself, pinned
 // through an ancestor, or not pinned. The lookup walks at most MaxDepth
 // ancestors in memory. An invalid path is not pinned.
