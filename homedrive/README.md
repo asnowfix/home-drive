@@ -605,6 +605,29 @@ request to every route (`/status`, `/pause`, `/resume`, `/resync`,
 `homedrive ctl <cmd>` reads `http.auth_token` from the same `--config`
 file and sends it automatically.
 
+### `pin`, `unpin`, `status`: the short commands
+
+On a desktop, the short commands do the same as `ctl desktop` and also accept
+paths relative to the current directory:
+
+```bash
+cd ~/HomeDrive/Photos
+homedrive pin .                  # pin the current folder
+homedrive pin                    # no path: list pinned folders, sizes, total against the pin limit
+homedrive unpin 2024             # unpin ~/HomeDrive/Photos/2024
+homedrive status a.jpg           # pin, cache and transfer state of a path
+homedrive status                 # no path: the mount summary (as `ctl desktop mount`)
+```
+
+`unpin` with no path lists the pins too. `--format json` prints the agent's
+response body. With no desktop agent running (NAS mode), `homedrive status`
+shows the sync agent's status, the same as `homedrive ctl status`, which stays.
+`pin`, `unpin`, and `status PATH` exit with an error, because NAS mode keeps
+every file on local disk. Shell completion comes from `homedrive completion
+bash|zsh|fish`; `unpin` completes the pinned folders. Listing the pins needs
+an agent that serves `GET /v1/pins`; with an older agent, the command says
+to upgrade and restart it.
+
 ### `ctl desktop`: the desktop agent
 
 `homedrive ctl desktop` talks to the desktop agent (`homedrive mount`)

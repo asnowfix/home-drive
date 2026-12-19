@@ -67,6 +67,9 @@ func newCtlDesktopCmd() *cobra.Command {
 // desktopSetup resolves the client and the output format for cmd.
 func desktopSetup(cmd *cobra.Command, def time.Duration) (*desktopClient, string, error) {
 	format, _ := cmd.Flags().GetString("format")
+	if format == "" {
+		format = formatText
+	}
 	if format != formatText && format != formatJSON {
 		return nil, "", fmt.Errorf("ctl: unknown --format %q (want text or json)", format)
 	}

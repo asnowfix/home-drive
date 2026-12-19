@@ -38,6 +38,10 @@ const (
 // maxDesktopBody caps what the client reads from the agent.
 const maxDesktopBody = 8 << 20
 
+// errNoDesktopAgent means the discovery file is absent: no desktop agent
+// runs for this runtime directory (on a NAS-mode host, none ever does).
+var errNoDesktopAgent = errors.New("no desktop agent found")
+
 // desktopClient talks to one desktop agent.
 type desktopClient struct {
 	http    *http.Client
@@ -63,9 +67,9 @@ func readDiscovery(dir string) (control.Discovery, error) {
 	path := filepath.Join(dir, control.DiscoveryName)
 	body, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return d, fmt.Errorf("ctl: no desktop agent found: %s does not exist "+
+		return d, fmt.Errorf("ctl: %w: %s does not exist "+
 			"(is `homedrive mount` running? use --runtime-dir or %s for a non-default runtime directory)",
-			path, envRuntimeDir)
+			errNoDesktopAgent, path, envRuntimeDir)
 	}
 	if err != nil {
 		return d, fmt.Errorf("ctl: read %s: %w", path, err)

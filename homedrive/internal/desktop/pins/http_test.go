@@ -264,3 +264,47 @@ func TestHandlers_ConflictRetry(t *testing.T) {
 		t.Errorf("ErrBusy = %d %s, want 409 conflict_retry", rec.Code, rec.Body.String())
 	}
 }
+
+func TestHandlers_Pins(t *testing.T) {
+	s := newSvc(t, newFakeFS(testTree()), 256*gib, nil)
+	c := startAgent(t, s)
+	get := func() map[string]any {
+		t.Helper()
+		resp, err := c.Get("http://agent/v1/pins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		var m map[string]any
+		if resp.StatusCode != 200 || json.Unmarshal(b, &m) != nil {
+			t.Fatalf("status %d body %q", resp.StatusCode, b)
+		}
+		return m
+	}
+	tests := []struct {
+		name  string
+		pin   string
+		paths string
+		total float64
+	}{
+		{name: "empty", paths: "[]", total: 0},
+		{name: "two roots", pin: `{"paths":["Photos","Docs"]}`,
+			paths: fmt.Sprintf(`[{"bytes":%d,"path":"Docs"},{"bytes":%d,"path":"Photos"}]`, 10*gib+3*kib, 100*gib),
+			total: float64(110*gib + 3*kib)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pin != "" {
+				if status, m := post(t, c, "/v1/pin", tc.pin); status != 200 {
+					t.Fatalf("pin: %d %v", status, m)
+				}
+			}
+			m := get()
+			got, _ := json.Marshal(m["pins"])
+			if string(got) != tc.paths || m["pinned_bytes"] != tc.total || m["pin_limit_bytes"] != float64(256*gib*4/5) {
+				t.Errorf("body = %v (pins %s)", m, got)
+			}
+		})
+	}
+}
