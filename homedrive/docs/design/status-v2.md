@@ -361,53 +361,10 @@ non-retained, and missed whenever the consumer is down.
   - `syncer.go` is at 458 lines: move `recordResult`, `handleDirRename` and the dry-run helpers
     to `push_record.go`.
 
-## 9. Implementation plan: one atomic PR
+## 9. Delivery
 
-Branch `issue-141-status-v2` (tracked by #141; PR 2 of the split is #142). It fits one PR: it is one feature with one contract, and the
-bug fixes are the same lines.
-
-Files:
-- **New:** `internal/stats/{tracker.go,ring.go,persist.go}`, `pkg/homedrive/status.go`,
-  `internal/syncer/{recorder.go,push_record.go,bisync_gc.go}` (splits).
-- **Changed:**
-  - `internal/syncer/{syncer.go,puller.go,pull_process.go,bisync.go,bisync_ops.go}` (hooks; push
-    `ts` UTC).
-  - `internal/store/journal.go` (`stats` bucket; `LoadStats` / `SaveStats` in a new
-    `stats_store.go`).
-  - `internal/rcloneclient/{driveapi.go,oauthvalidate.go,rclonefs.go}` (`AuthObserver`,
-    notifying `TokenSource`).
-  - `internal/mqtt/{state.go,mqtt.go}` (JSON status; `SetConnectRetry`).
-  - `cmd/homedrive/{agent.go,agent_run.go,agent_control.go}` (order, wiring, publisher
-    goroutine, quota cache, `last_push` from the tracker).
-  - Docs: PLAN.md §9 and §14 (new phase), the mqtt skill, `docs/home-assistant.md` note.
-- **Split option, only if review needs it:** PR1 = tracker, status topic and bugs (a)–(c);
-  PR2 = auth tracking and the startup reorder. PR1 alone already makes #87 detectable through
-  staleness.
-
-Tests (table-driven `TestXxx_Case`, one `_test.go` per file, injectable clock):
-- `stats`: window sums at bucket edges (1h, 24h and 7d boundaries); future buckets ignored; prune
-  past 8d; Flush→Load round-trip on a temp Bolt file (restart survival, the core assertion for
-  (c)); `starts` increments; `last_error` truncation.
-- `syncer`: a fake Recorder against MemFS/FlakyFS asserts one `Outcome` per final result.
-  - FlakyFS with 2 failures then success gives **0** errors and 1 transfer with the right bytes.
-  - A download records `Dir:"down"` and `Bytes==size`; this is the regression test for (a).
-  - A dangling shortcut is not an error; dry run records nothing.
-  - Push event `ts` matches `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`.
-- `rcloneclient`: the notifying TokenSource against an httptest token endpoint (ok and
-  `invalid_grant`).
-- `mqtt`: embedded mochi-mqtt on `127.0.0.1:0`. Assert one retained `…/status` JSON with
-  `schema:"2.3"` per tick and all timestamps ending in `Z`. Assert startup succeeds with the
-  broker down and status arrives once it comes up.
-- `cmd/homedrive`: with fake remote and journal, `Status()` 24h fields equal the tracker counts;
-  a startup OAuth failure publishes `state:"error"` before returning the error.
-
-Invariants to check before the PR:
-- `make test`, then `orb run -m dev -- go test -race ./homedrive/...`.
-- arm64 stripped binary < 25 MB.
-- The rclone-backend grep prints nothing, and no new rclone packages are imported.
-- `slog` JSON only.
-- Files < 500 lines and functions < 80 lines, including the bisync and syncer splits.
-- Coverage > 70%.
+Shipped as #141 (tracker, status topic, bug fixes) and #142 (auth observer,
+startup order). Section 12 has the implementation notes.
 
 ## 10. Confirmation
 
