@@ -21,3 +21,21 @@ func classifyCopyErr(err error) error {
 	}
 	return err
 }
+
+// googleAppsPrefix starts every mimeType Drive gives its own item types.
+const googleAppsPrefix = "application/vnd.google-apps."
+
+// isGoogleNativeFile reports whether mimeType is a Google-native file (Doc,
+// Sheet, Slides, Drawing, Form, Site, ...) that has no bytes to download.
+// Folders and shortcuts are not: a folder is synced as a directory, and
+// rclone follows a shortcut to its target (issue #321).
+func isGoogleNativeFile(mimeType string) bool {
+	if !strings.HasPrefix(mimeType, googleAppsPrefix) {
+		return false
+	}
+	switch mimeType {
+	case driveFolderMimeType, googleAppsPrefix + "shortcut":
+		return false
+	}
+	return true
+}

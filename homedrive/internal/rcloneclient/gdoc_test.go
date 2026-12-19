@@ -41,3 +41,26 @@ func TestClassifyCopyErr_Cases(t *testing.T) {
 		})
 	}
 }
+
+func TestIsGoogleNativeFile_Cases(t *testing.T) {
+	tests := []struct {
+		mimeType string
+		want     bool
+	}{
+		{"application/vnd.google-apps.document", true},
+		{"application/vnd.google-apps.spreadsheet", true},
+		{"application/vnd.google-apps.presentation", true},
+		{"application/vnd.google-apps.site", true},
+		{"application/vnd.google-apps.folder", false},
+		{"application/vnd.google-apps.shortcut", false},
+		{"application/pdf", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mimeType, func(t *testing.T) {
+			if got := isGoogleNativeFile(tt.mimeType); got != tt.want {
+				t.Errorf("isGoogleNativeFile(%q) = %v, want %v", tt.mimeType, got, tt.want)
+			}
+		})
+	}
+}

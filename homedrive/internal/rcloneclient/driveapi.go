@@ -349,6 +349,14 @@ func (r *RcloneFS) translateChangeWith(c *drivev3.Change, snap *idSnapshot) (Cha
 	}
 
 	r.pathCache.put(c.FileId, p)
+	if isGoogleNativeFile(c.File.MimeType) {
+		// Nothing to download (issue #321); push and bisync leave these
+		// alone too (#208). The path stays cached so a later removal
+		// still resolves.
+		r.log.Debug("ListChanges: skipping Google-native file",
+			"op", "ListChanges", "file_id", c.FileId, "mime_type", c.File.MimeType)
+		return Change{}, false
+	}
 	obj := RemoteObject{
 		Path:     p,
 		Size:     c.File.Size,
