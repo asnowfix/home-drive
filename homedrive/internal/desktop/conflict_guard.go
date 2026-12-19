@@ -98,6 +98,7 @@ func (g *GuardFs) upload(ctx context.Context, dst *guardObject, in io.Reader, sr
 	}
 	g.gaps.set(p)  // rclone clears Dirty a moment later: no snapshot until then
 	g.snaps.del(p) // the edit the snapshot belonged to is uploaded
+	g.relay.localChange(p)
 	if dst != nil {
 		dst.rebind(o, content)
 		return nil, nil

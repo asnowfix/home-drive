@@ -23,6 +23,9 @@ const (
 	DefaultInterval = time.Minute
 	// DefaultDebounce coalesces bursts of changes before a folder pass.
 	DefaultDebounce = 2 * time.Second
+	// DefaultSaveGap is the least time between two rewrites of pins.json for
+	// size refreshes alone (pin and unpin always write at once).
+	DefaultSaveGap = 30 * time.Second
 	// DefaultMaxQueue bounds the files waiting to be read fully.
 	DefaultMaxQueue = 512
 	// DefaultStopTimeout bounds how long Stop waits for the pinner.
@@ -54,6 +57,8 @@ type Options struct {
 	Debounce    time.Duration
 	MaxQueue    int
 	StopTimeout time.Duration
+	// SaveGap (0: 30 s) limits how often size refreshes rewrite pins.json.
+	SaveGap time.Duration
 	// RecentFor (0: 15 s) is how long a file read fully is left alone.
 	RecentFor time.Duration
 	// Probe reports what the VFS cache holds of a file; nil means unknown
@@ -102,6 +107,11 @@ type Service struct {
 	opMu  sync.Mutex
 	mu    sync.RWMutex
 	roots map[string]int64 // pinned root -> bytes at last sizing or pass
+
+	// sizesDirty and lastSave (guarded by opMu) track pass-refreshed sizes
+	// not yet written to pins.json.
+	sizesDirty bool
+	lastSave   time.Time
 
 	// beforeApply is a test hook run between sizing and applying a pin.
 	beforeApply func(attempt int)
@@ -226,6 +236,7 @@ func (s *Service) commit(next map[string]int64) error {
 	if err := s.store.save(next); err != nil {
 		return err
 	}
+	s.sizesDirty, s.lastSave = false, time.Now()
 	s.mu.Lock()
 	s.roots = next
 	s.mu.Unlock()
@@ -237,4 +248,11 @@ func (s *Service) Start(ctx context.Context) { s.pn.start(ctx, s) }
 
 // Stop cancels the pinner and waits for it, including a file read in
 // progress, so nothing keeps a VFS handle open past the unmount.
-func (s *Service) Stop() { s.pn.stop() }
+func (s *Service) Stop() {
+	s.pn.stop()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.sizesDirty {
+		s.flushSizes()
+	}
+}
