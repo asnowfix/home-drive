@@ -49,6 +49,10 @@ GNOME) and NAS (Raspberry Pi, Debian 12).
 
 - Drive writes, deletes and pushes through a symlinked folder inside
   `local_root` are refused and logged as an ERROR (#166).
+- The pull skips Google-native files (Docs, Sheets, Slides, Drawings...).
+  Before, each change to one logged an ERROR "object not found", because
+  they have no content to download. Push and the hourly bisync already
+  skipped them (#321).
 
 ### Packaging
 
@@ -66,7 +70,8 @@ GNOME) and NAS (Raspberry Pi, Debian 12).
   another program keeping a file open while an editor saves it atomically
   (#293, in rclone's VFS cache), and a file still open for writing when the
   mount stops (#314).
-- Google-native documents are still not synced in NAS mode.
+- Google-native documents are still not copied to the NAS, only skipped.
+  Use desktop mode to open them.
 - `pins:` in the configuration file and MQTT/Home Assistant for the desktop
   agent are not in this release (#180).
 
