@@ -561,17 +561,18 @@ is flushed, and `Type=notify` needs `NotifyAccess=all`.
 - **D3.3.** The results table is attached to #178, together with the S0 or
   D3.4 decision and the evidence line from 6.7 that decided it.
 
-## 12. Child issues (one PR each)
+## 12. Delivery
 
-| # | Title | Depends on | Size | Files | Verified by |
-|---|---|---|---|---|---|
-| D3.1 | Recover a stale `fuse.rclone` mount at start-up | D1 (merged); independent of D2 and D4 | S, about 200 lines with tests | `internal/desktop/stale_linux.go`, `stale_other.go`, `checks_mount.go`, `run.go` | Unit tests; both pipelines of AGENTS.md; checklist test D |
-| D3.2 | Session unit, packaging, docs, D0 guard | none (D3.1 for full recovery) | S–M, about 300 lines, mostly docs | `homedrive/linux/homedrive-desktop.service` (new); `homedrive/linux/homedrive-desktop-rclone.service` (`ExecCondition=`); `.goreleaser.yml`; `homedrive-package.yml`; `homedrive/docs/desktop-mount.md` (new: install, token, minimal `desktop.yaml`, start/stop, checkout drop-in, environment.d, switching from D0, autostart fallback, stop budget; links the checklist); `desktop-rclone-mount.md` (pointer and guard); homedrive-systemd skill; README link; desktop-mode.md (section 14) | CI checks of section 11; review questions |
-| D3.3 | Live measurement on the desktop host, by the maintainer | D2, D4, D3.1, D3.2 merged | Maintainer session of about 2 h, then a doc PR of about 60 lines that an agent can write from the table | Results go into `desktop-mount.md` ("Measured") and desktop-mode.md 9.3; the checklist moves to `homedrive/docs/` if wanted | Table and decision attached to #178 |
-| D3.4 | *Conditional:* logind sleep delay lock | D3.3 failing per 6.7; a quiesce switch in D2's `GuardFs` | M, about 300 lines plus `godbus/dbus/v5` | `internal/desktop/sleep_linux.go`, `sleep_other.go`, `run.go`, `go.mod`, docs | Fake-bus tests; arm64 size delta; checklist G rerun |
+D3.1 (stale-mount recovery, #274) and D3.2 (session unit and packaging, #275)
+shipped in 0.2.0. Open:
 
-D3.1 and D3.2 can proceed in parallel. #178 closes after D3.3 when the outcome
-is S0, otherwise after D3.4.
+- **D3.3**: the live measurement on the desktop host, by the maintainer, with
+  the checklist `desktop-session-checklist.md` (#276). Results go into
+  `desktop-mount.md` ("Measured") and desktop-mode.md 9.3.
+- **D3.4**, *conditional*: a logind sleep delay lock, only if D3.3 shows a
+  freezer problem (section 6.7).
+
+#178 closes after D3.3 when the outcome is S0, otherwise after D3.4.
 
 ## 13. Decisions
 

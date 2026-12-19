@@ -802,43 +802,12 @@ Rules the desktop binary enforces at startup:
 **beside** the development NAS-mode instance, which keeps its own config,
 state, `local_root` and (explicit) token file.
 
-## 11. Phases (accepted 2026-11-21, one sub-issue of #147 each)
+## 11. Delivery
 
-Numbered `D0`–`D5` to avoid colliding with the Dropbox proposal (#137, phases
-17–22). Each phase is one PR. The Nautilus extension (#153) comes after D1 and
-D5.
-
-- **D0: supported `rclone mount` unit + docs (O0).** `homedrive/linux/
-  homedrive-desktop-rclone.service` (session-bound, flags from section 3), a docs
-  page with the trial's findings and known limits. No Go. About 150 lines.
-  Useful alone; the baseline for everything below.
-- **D1: desktop mode skeleton.** `homedrive mount` subcommand (option b), config, `vfs` + `mount2`, signal handling and flush-then-
-  unmount, `Type=notify`. Token-file lock and mount-point/cache-dir checks
-  (sections 8.8 and 10). Re-run the section 3 matrix on `mount2`, including
-  dirty re-upload after restart and GNOME Files' "Move to Trash". Allow-list
-  CI grep per section 6; NAS-mode arm64 RSS and start-up recorded before and
-  after (section 7).
-- **D2: `GuardFs` + bounded timeouts (#177, epic #252, built).** `boundedFs`
-  bounds every remote call (deadlines, breaker): `EIO` within seconds when
-  Drive is unreachable (no offline mode, section 8.4); `drive.reachable`,
-  `IssueTable`, the `ChangeNotify` tee and deletion records for the Nautilus
-  extension (nautilus-extension.md Q13); the `.Trash-*` guard (8.8). Tests use
-  fake `fs.Fs` values and rclone's real VFS over a hanging fake (no Google
-  calls, per `homedrive-test-mocks`). Design: desktop-guardfs.md; the
-  measurement against real Drive (M1) is still to do.
-- **D3: session unit, suspend/resume** (#178, children in desktop-session.md 12):
-  D3.1 stale-mount recovery at start-up (#274); D3.2 the unit, packaging, docs
-  and the D0 guard (#275); D3.3 measured logout and suspend/resume on the desktop
-  host, by the maintainer; D3.4 a logind sleep delay lock, only if D3.3 shows a
-  freezer problem.
-- **D4: conflicts.** Journal fingerprints, `newer_wins` with `.old.<N>` in
-  `GuardFs`, events. Mandatory tests mirroring PLAN.md §16.3's conflict cases.
-- **D5: pinning + observability.** Pinner, pin API and persistence, 80% rule,
-  MQTT entities and HA discovery under the `desktop/` base. Upstream rclone
-  keep-set patch (O2) proposed in parallel; adopted only if merged upstream.
-
-Rough size: D1–D5 about 2,000–2,500 lines including tests, five PRs. D0 alone is
-one small PR.
+D0 to D4 and the pinning half of D5 shipped in 0.2.0; `RELEASE_NOTES.md` lists
+what each delivered. Still open: the live session checklist (D3.3, #276) and
+the desktop agent's MQTT and Home Assistant entities (the observability half
+of D5, #180).
 
 ## 12. Decisions and open questions
 
