@@ -464,6 +464,13 @@ no-op success, reported as pinned through the ancestor.
 | `issue` | `{code, op, since, tries, message}`. `code` is `upload_retrying` (D5), or `upload_failed`, `download_failed`, `conflict_unresolved`, `refused` (D2/D4). `message` ≤ 256 B or `null`. | no issue known |
 | `error` | `invalid_path` (other fields absent) | |
 
+`pin: "inherited"` (or `"self"`) with `cache: "none"` means the file is **pending**: it is
+inside a pinned folder, and the pinner has not downloaded it yet. That is the normal state of
+a file just added to a pinned folder, on Drive or through the mount, until the pinner queues
+it (`transfer: "download_queued"`) and reads it, a few seconds later. A client should show it
+as "waiting to be pinned", not as a fault. A file that stays in that state for minutes with
+nothing queued is a fault, to be looked for in the agent log.
+
 There is no `type` field. The extension uses `file.is_directory()` (in-memory, *inferred*), and the
 agent never stats a path for this call.
 

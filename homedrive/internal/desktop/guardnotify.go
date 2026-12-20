@@ -38,6 +38,17 @@ func (r *notifyRelay) forward(path string, typ rclonefs.EntryType) {
 	r.Inject(path, typ)
 }
 
+// localChange tells the pinner that homedrive itself created, uploaded,
+// copied or moved path (or a folder, for a directory move): a file added to
+// a pinned folder through the mount must be pinned like one added on Drive
+// (#328). It reaches neither the feed (the VFS already knows the change and
+// Drive's poll echoes it) nor the VFS callback. NotifyChange never blocks.
+func (r *notifyRelay) localChange(path string) {
+	if pn := r.pins.Load(); pn != nil && *pn != nil {
+		(*pn).NotifyChange(path)
+	}
+}
+
 // kindOf maps a Drive change to its feed record kind: a changed directory
 // affects its whole subtree.
 func kindOf(typ rclonefs.EntryType) feed.Kind {

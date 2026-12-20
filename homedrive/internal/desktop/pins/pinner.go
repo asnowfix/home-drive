@@ -137,7 +137,8 @@ func (p *pinner) takeDirty() []string {
 }
 
 // NotifyChange tells the pinner that Drive changed path (a remote change
-// seen by the poll, or a local write). If it lies in a pinned folder, that
+// seen by the poll, or a local create, upload, copy or move reported by
+// GuardFs). If it lies in a pinned folder, that
 // folder is revisited after the debounce. It is cheap, never blocks and is
 // safe to call from any goroutine; a path outside every pin does nothing.
 func (s *Service) NotifyChange(path string) {
@@ -360,8 +361,12 @@ func (p *pinner) read(ctx context.Context, it queueItem) {
 	p.svc.emit(it.path, false)
 }
 
-// updateBytes records the sizes seen by a pass, persisting once and only if
-// one changed. A root unpinned meanwhile is ignored.
+// updateBytes records the sizes seen by a pass. The in-memory sizes (what
+// PinnedBytes and GET /v1/mount report) follow every pass; pins.json is
+// rewritten at most once per SaveGap (an SD card should not see a write
+// per downloaded file), and flushed on Stop. A root unpinned meanwhile is
+// ignored. A total above the pin limit is logged and kept: a size refresh
+// never unpins anything.
 func (s *Service) updateBytes(sizes map[string]int64) {
 	if len(sizes) == 0 {
 		return
@@ -377,10 +382,44 @@ func (s *Service) updateBytes(sizes map[string]int64) {
 			work[r], changed = n, true
 		}
 	}
-	if !changed {
+	if changed {
+		s.mu.Lock()
+		s.roots = work
+		s.sizesDirty = true
+		s.mu.Unlock()
+		s.warnOverLimit(work)
+	}
+	if s.sizesDirty && time.Since(s.lastSave) >= s.saveGap() {
+		s.flushSizes()
+	}
+}
+
+// warnOverLimit logs when growth pushed the pinned total over the 80% limit.
+// Pins stay; the user decides what to unpin (pinned_bytes and
+// pin_limit_bytes in GET /v1/mount show the overrun).
+func (s *Service) warnOverLimit(roots map[string]int64) {
+	if total, limit := sumBytes(roots), s.LimitBytes(); total > limit {
+		s.log.Warn("pinned folders grew past the pin limit; nothing was unpinned",
+			"op", "pin", "pinned_bytes", total, "pin_limit_bytes", limit)
+	}
+}
+
+func (s *Service) saveGap() time.Duration {
+	if s.opt.SaveGap > 0 {
+		return s.opt.SaveGap
+	}
+	return DefaultSaveGap
+}
+
+// flushSizes persists the current sizes. The caller holds opMu.
+func (s *Service) flushSizes() {
+	s.mu.RLock()
+	cur := copyRoots(s.roots)
+	s.mu.RUnlock()
+	if err := s.store.save(cur); err != nil {
+		s.log.Warn("pin sizes not saved", "op", "pin", "error", err)
+		s.lastSave = time.Now() // retry after the gap, not on every pass
 		return
 	}
-	if err := s.commit(work); err != nil {
-		s.log.Warn("pin sizes not saved", "op", "pin", "error", err)
-	}
+	s.sizesDirty, s.lastSave = false, time.Now()
 }
