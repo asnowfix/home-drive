@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path"
@@ -197,7 +196,11 @@ func (r *RcloneFS) CopyFile(ctx context.Context, src, dstDir string) (RemoteObje
 	// Rcat closes f.
 	dstObj, err := operations.Rcat(ctx, r.fsObj, dstRemote, f, info.ModTime(), nil)
 	if err != nil {
-		return RemoteObject{}, fmt.Errorf("rcloneclient: copy %q to %q: %w", src, dstRemote, classifyCopyErr(err))
+		err = fmt.Errorf("rcloneclient: copy %q to %q: %w", src, dstRemote, classifyCopyErr(err))
+		if errors.Is(err, ErrGoogleDocument) {
+			return r.updateShadowedFile(ctx, src, dstRemote, err) // issue #331
+		}
+		return RemoteObject{}, err
 	}
 
 	return remoteObjectFromRclone(dstObj), nil
@@ -207,9 +210,10 @@ func (r *RcloneFS) CopyFile(ctx context.Context, src, dstDir string) (RemoteObje
 // is reported as an error wrapping ErrNotFound (matching MemFS) so callers
 // can treat "already absent" as the desired end state. A path that names a
 // folder is reported as an error wrapping ErrIsDir and nothing is deleted
-// (only files are synced; issue #115).
+// (only files are synced; issue #115). A Google-native document is never
+// deleted: lookupFile reports it as not found (issue #331).
 func (r *RcloneFS) DeleteFile(ctx context.Context, remotePath string) error {
-	obj, err := r.fsObj.NewObject(ctx, remotePath)
+	obj, err := r.lookupFile(ctx, remotePath)
 	if err != nil {
 		if errors.Is(err, rclonefs.ErrorObjectNotFound) {
 			return fmt.Errorf("rcloneclient: delete lookup %q: %w", remotePath, ErrNotFound)
@@ -228,7 +232,7 @@ func (r *RcloneFS) DeleteFile(ctx context.Context, remotePath string) error {
 
 // MoveFile renames or moves a remote file from src to dst.
 func (r *RcloneFS) MoveFile(ctx context.Context, src, dst string) error {
-	srcObj, err := r.fsObj.NewObject(ctx, src)
+	srcObj, err := r.lookupFile(ctx, src)
 	if err != nil {
 		return fmt.Errorf("rcloneclient: move lookup %q: %w", src, err)
 	}
@@ -257,9 +261,10 @@ func (r *RcloneFS) MoveDir(ctx context.Context, src, dst string) error {
 	return nil
 }
 
-// Stat returns metadata for the remote object at path.
+// Stat returns metadata for the remote file at path. A path that names only
+// a Google-native document is ErrNotFound, as in List (issue #331).
 func (r *RcloneFS) Stat(ctx context.Context, remotePath string) (RemoteObject, error) {
-	obj, err := r.fsObj.NewObject(ctx, remotePath)
+	obj, err := r.lookupFile(ctx, remotePath)
 	if err != nil {
 		if errors.Is(err, rclonefs.ErrorObjectNotFound) {
 			return RemoteObject{}, fmt.Errorf("rcloneclient: stat %q: %w", remotePath, ErrNotFound)
@@ -353,58 +358,6 @@ func (r *RcloneFS) listRecursive(ctx context.Context, dir string, items *[]Chang
 				return err
 			}
 		}
-	}
-	return nil
-}
-
-// danglingShortcutMimeType is the mime type rclone's backend/drive assigns
-// (in resolveShortcut, when the shortcut target returns 404) to a dangling
-// Drive shortcut. It is not a real Google mime type; it is pinned to rclone
-// v1.75.2 and must be re-checked when rclone is upgraded.
-const danglingShortcutMimeType = "application/vnd.google-apps.shortcut.dangling"
-
-// DownloadFile downloads the remote file at remotePath to localPath,
-// preserving the remote mtime for loop-prevention.
-func (r *RcloneFS) DownloadFile(ctx context.Context, remotePath, localPath string) error {
-	obj, err := r.fsObj.NewObject(ctx, remotePath)
-	if err != nil {
-		return fmt.Errorf("rcloneclient: open remote %q: %w", remotePath, err)
-	}
-
-	// rclone's drive backend marks a shortcut whose target is gone with a
-	// made-up mime type and only fails later, in Open, with a plain
-	// errors.New. Classify it here by structure (issue #82).
-	if rclonefs.MimeType(ctx, obj) == danglingShortcutMimeType {
-		return fmt.Errorf("rcloneclient: download %q: %w", remotePath, ErrDanglingShortcut)
-	}
-
-	rc, err := obj.Open(ctx)
-	if err != nil {
-		return fmt.Errorf("rcloneclient: open stream %q: %w", remotePath, err)
-	}
-	defer func() { _ = rc.Close() }()
-
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-		return fmt.Errorf("rcloneclient: mkdirall for %q: %w", localPath, err)
-	}
-
-	f, err := os.Create(localPath)
-	if err != nil {
-		return fmt.Errorf("rcloneclient: create %q: %w", localPath, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if _, err := io.Copy(f, rc); err != nil {
-		return fmt.Errorf("rcloneclient: download %q: %w", localPath, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("rcloneclient: close %q: %w", localPath, err)
-	}
-
-	mtime := obj.ModTime(ctx)
-	if err := os.Chtimes(localPath, mtime, mtime); err != nil {
-		r.log.Warn("failed to preserve mtime after download",
-			"path", localPath, "error", err)
 	}
 	return nil
 }

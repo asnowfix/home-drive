@@ -330,3 +330,59 @@ func TestPlannedDeletions_OnlyDeleteKinds(t *testing.T) {
 		t.Errorf("plannedDeletions = %+v, want b and c", got)
 	}
 }
+
+// TestBisync_Delete_StaleGoogleDocExport_Cases: older releases downloaded a
+// Google Doc's export (X.docx) and journaled it. RcloneFS now hides Google
+// Docs from List and from path lookups (Stat, DeleteFile, MoveFile), so with
+// the Doc still on Drive the remote looks like this mock without the path,
+// or, when a real X.docx sits next to the Doc, holds only that real file
+// (rcloneclient TestRcloneFS_*_GoogleDocPath_Cases, issue #331). The stale
+// local export must then go to the trash with its journal entry, and no
+// remote call may touch the path; a real file sharing the path is kept.
+func TestBisync_Delete_StaleGoogleDocExport_Cases(t *testing.T) {
+	const rel = "cv/Resume.docx"
+	tests := []struct {
+		name        string
+		realOnDrive bool // a real Resume.docx shares the path with the Doc
+		wantLocal   bool
+		wantAudit   []string
+	}{
+		{name: "lone_doc_local_export_removed", wantAudit: []string{"pull_delete"}},
+		{name: "real_file_beside_doc_kept", realOnDrive: true, wantLocal: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			b, _, remote, journal, _, _ := newTestBisync(t, root, false)
+			buf := &threadSafeBuffer{}
+			b.auditor = store.NewAuditor(buf, newDiscardLogger())
+			seedBystander(t, root, remote, journal)
+			createLocalFile(t, root, rel, deleteT0)
+			seedBaseline(journal, rel)
+			if tc.realOnDrive {
+				remote.Seed(rel, deleteT0, "m0")
+			}
+
+			b.execute(context.Background())
+
+			_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
+			if got := err == nil; got != tc.wantLocal {
+				t.Errorf("local export exists = %v, want %v", got, tc.wantLocal)
+			}
+			if got := journal.Exists(rel); got != tc.wantLocal {
+				t.Errorf("journal entry exists = %v, want %v", got, tc.wantLocal)
+			}
+			if n := len(remote.getDeleteCalls()) + remote.CopyCount() +
+				remote.MoveCount() + len(remote.downloadedFiles); n != 0 {
+				t.Errorf("%d remote calls, want none on a Google Doc path", n)
+			}
+			var ops []string
+			for _, l := range parseAuditLines(t, buf) {
+				ops = append(ops, l.Op)
+			}
+			if !slices.Equal(ops, tc.wantAudit) {
+				t.Errorf("audit ops = %v, want %v", ops, tc.wantAudit)
+			}
+		})
+	}
+}
