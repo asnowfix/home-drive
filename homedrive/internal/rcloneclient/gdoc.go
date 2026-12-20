@@ -3,6 +3,8 @@ package rcloneclient
 import (
 	"fmt"
 	"strings"
+
+	rclonefs "github.com/rclone/rclone/fs"
 )
 
 // gdocUpdateMsg is the start of the error rclone's drive backend returns
@@ -38,4 +40,15 @@ func isGoogleNativeFile(mimeType string) bool {
 		return false
 	}
 	return true
+}
+
+// isExportedGoogleDoc reports whether a listed object is a Google-native
+// file that rclone's drive backend presents under an export extension (a
+// Doc as name.docx). Such an object has no stored bytes, so its size is
+// unknown (-1) while every real file has size >= 0. Listing it would
+// collide with a real file of the same name and make bisync pull and push
+// that file on every pass (issue #325). Detected structurally: the drive
+// backend does not expose the original Google mimeType on the object.
+func isExportedGoogleDoc(o rclonefs.Object) bool {
+	return o.Size() < 0
 }

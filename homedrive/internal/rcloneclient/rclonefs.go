@@ -441,6 +441,14 @@ func (r *RcloneFS) listObjects(ctx context.Context, dir string, objs *[]RemoteOb
 	for _, entry := range entries {
 		switch v := entry.(type) {
 		case rclonefs.Object:
+			if isExportedGoogleDoc(v) {
+				// A Google-native file listed under its export extension
+				// (Doc -> .docx): nothing to download, and it can share a
+				// path with a real file, which must win (issue #325).
+				r.log.Debug("list: skipping Google-native file",
+					"op", "list", "path", v.Remote())
+				continue
+			}
 			ro := remoteObjectFromRclone(v)
 			r.pathCache.put(ro.RemoteID, ro.Path)
 			*objs = append(*objs, ro)
