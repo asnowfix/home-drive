@@ -69,6 +69,9 @@ type Syncer struct {
 	// tree (issue #170).
 	rootGate RootGate
 
+	// quotaGate, if set, pauses uploads while Drive quota is exhausted.
+	quotaGate *QuotaGate
+
 	// gdocSkips remembers the last reported state of each push skipped
 	// because Drive holds a native Google document at that path (#208).
 	gdocMu    sync.Mutex

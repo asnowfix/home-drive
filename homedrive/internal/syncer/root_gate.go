@@ -21,6 +21,10 @@ func (s *Syncer) retryGated(
 	ctx context.Context, logger *slog.Logger, desc string, fn func(context.Context) error,
 ) (blocked bool, err error) {
 	err = retryFunc(ctx, s.cfg.Retry, logger, desc, s.sleepFn, func(ctx context.Context) error {
+		if s.quotaGate.PushPaused() {
+			logger.Debug("push skipped: Drive quota exhausted", "origin", "local")
+			return ErrPushPaused
+		}
 		if s.rootGate != nil {
 			if gateErr := s.rootGate.Check(); gateErr != nil {
 				logger.Debug("push skipped: local_root is not the synced tree", "origin", "local")
@@ -29,8 +33,12 @@ func (s *Syncer) retryGated(
 		}
 		return fn(ctx)
 	})
-	if errors.Is(err, ErrRootBlocked) {
+	if errors.Is(err, ErrRootBlocked) || errors.Is(err, ErrPushPaused) {
 		return true, nil
+	}
+	if errors.Is(err, ErrQuotaExhausted) {
+		logger.Warn("Drive refused an upload: storage quota exhausted, pausing pushes", "op", "quota_exhausted")
+		s.quotaGate.ReportExhausted()
 	}
 	return false, err
 }

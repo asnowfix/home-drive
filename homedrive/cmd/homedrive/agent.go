@@ -21,6 +21,7 @@ import (
 	"github.com/asnowfix/home-drive/homedrive/internal/config"
 	"github.com/asnowfix/home-drive/homedrive/internal/mqtt"
 	"github.com/asnowfix/home-drive/homedrive/internal/oldsuffix"
+	"github.com/asnowfix/home-drive/homedrive/internal/quota"
 	"github.com/asnowfix/home-drive/homedrive/internal/rcloneclient"
 	"github.com/asnowfix/home-drive/homedrive/internal/stats"
 	"github.com/asnowfix/home-drive/homedrive/internal/store"
@@ -99,6 +100,11 @@ type Agent struct {
 	stats    *stats.Tracker
 	statePub *mqtt.StatePublisher
 	quota    quotaCache
+
+	// quotaGate pauses uploads while Drive quota is exhausted; quotaMon
+	// decides when (agent_quota.go).
+	quotaGate *syncer.QuotaGate
+	quotaMon  *quota.Monitor
 }
 
 // AgentOpts groups the inputs needed to build an Agent, kept separate from
@@ -181,6 +187,7 @@ func newAgent(ctx context.Context, opts AgentOpts) (*Agent, error) {
 		rfs:              rfs,
 		mqttReal:         mqttReal,
 		bisyncMu:         &sync.RWMutex{},
+		quotaGate:        &syncer.QuotaGate{},
 		pushEvents:       make(chan syncer.Event, cfg.Push.Workers*4+4),
 		pushRenames:      make(chan syncer.DirRename, cfg.Push.Workers*4+4),
 	}
@@ -199,6 +206,7 @@ func newAgent(ctx context.Context, opts AgentOpts) (*Agent, error) {
 	a.buildPushSyncer(pub, auditAdapter)
 	a.buildPuller(pub, auditAdapter, auditor)
 	a.buildBisync(pub, rawAudit, auditor)
+	a.buildQuota(pub)
 	if err := a.buildHTTPServer(); err != nil {
 		a.closeResources()
 		return nil, err
@@ -326,6 +334,7 @@ func (a *Agent) buildPushSyncer(pub syncer.Publisher, audit syncer.AuditLogger) 
 		syncer.WithBisyncMutex(a.bisyncMu),
 		syncer.WithRecorder(a.stats),
 		syncer.WithRootGate(a.rootGuard),
+		syncer.WithQuotaGate(a.quotaGate),
 		syncer.WithDeleteGuard(a.deleteGuard),
 		syncer.WithSymlinkTracker(a.symlinkTracker()),
 	)
