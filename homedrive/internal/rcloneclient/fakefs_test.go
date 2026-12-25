@@ -2,8 +2,10 @@ package rcloneclient
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
+	"testing/iotest"
 	"time"
 
 	rclonefs "github.com/rclone/rclone/fs"
@@ -55,7 +57,15 @@ type fakeObject struct {
 	id      string
 	content string
 	mime    string // optional; empty means rclone falls back to the name
+	// failAfter > 0 makes the Open stream return errFakeStream after that
+	// many bytes (a dropped connection mid-download).
+	failAfter int
 }
+
+var errFakeStream = errors.New("fake stream broken")
+
+// Fs reports no Fs, so remoteMD5 finds no hash and only the size is checked.
+func (o fakeObject) Fs() rclonefs.Info { return nil }
 
 // MimeType implements rclone's optional fs.MimeTyper.
 func (o fakeObject) MimeType(context.Context) string { return o.mime }
@@ -66,6 +76,10 @@ func (o fakeObject) ModTime(context.Context) time.Time { return o.modTime }
 func (o fakeObject) ID() string                        { return o.id }
 
 func (o fakeObject) Open(context.Context, ...rclonefs.OpenOption) (io.ReadCloser, error) {
+	if o.failAfter > 0 {
+		return io.NopCloser(io.MultiReader(
+			strings.NewReader(o.content[:o.failAfter]), iotest.ErrReader(errFakeStream))), nil
+	}
 	return io.NopCloser(strings.NewReader(o.content)), nil
 }
 
