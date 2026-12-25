@@ -8,10 +8,10 @@ on:
       - "go.work"
       - "go.work.sum"
       - ".github/workflows/homedrive.yml"
+  # No paths filter on pull requests: main requires these checks, so a PR
+  # that touches only root files (RELEASE_NOTES.md, AGENTS.md) must run them
+  # too, or it can never be merged.
   pull_request:
-    paths:
-      - "homedrive/**"
-      - ".github/workflows/**"
 
 permissions:
   contents: read
