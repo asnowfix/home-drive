@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/rcloneclient"
 )
 
 func TestMonitor_StateTransitions(t *testing.T) {
@@ -109,7 +111,7 @@ func TestMonitor_StateTransitions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			used := int64(tt.usedPct)
-			remote := &mockRemoteFS{quota: QuotaInfo{Used: used, Total: 100}}
+			remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: used, Total: 100}}
 			pub := &mockPublisher{}
 			push := &mockPushController{}
 			cfg := DefaultConfig()

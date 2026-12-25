@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/rcloneclient"
 )
 
 // --- test doubles ---
@@ -14,11 +16,11 @@ import (
 // mockRemoteFS implements RemoteFS for testing.
 type mockRemoteFS struct {
 	mu    sync.Mutex
-	quota QuotaInfo
+	quota rcloneclient.Quota
 	err   error
 }
 
-func (m *mockRemoteFS) Quota(_ context.Context) (QuotaInfo, error) {
+func (m *mockRemoteFS) Quota(_ context.Context) (rcloneclient.Quota, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.quota, m.err
@@ -27,7 +29,7 @@ func (m *mockRemoteFS) Quota(_ context.Context) (QuotaInfo, error) {
 func (m *mockRemoteFS) SetQuota(used, total int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.quota = QuotaInfo{Used: used, Total: total}
+	m.quota = rcloneclient.Quota{Used: used, Total: total}
 }
 
 func (m *mockRemoteFS) SetError(err error) {
@@ -132,7 +134,7 @@ type notifyingRemoteFS struct {
 	ch    chan struct{}
 }
 
-func (n *notifyingRemoteFS) Quota(ctx context.Context) (QuotaInfo, error) {
+func (n *notifyingRemoteFS) Quota(ctx context.Context) (rcloneclient.Quota, error) {
 	qi, err := n.inner.Quota(ctx)
 	select {
 	case n.ch <- struct{}{}:

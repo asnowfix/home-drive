@@ -1,9 +1,16 @@
 // Package quota implements quota-aware push throttling for homedrive.
 //
-// It periodically polls the remote filesystem's quota and transitions
-// through states (normal -> warned -> blocked) based on configurable
-// thresholds with hysteresis to prevent flapping. Push workers are
-// paused when quota is exhausted; pull continues unaffected.
+// A Monitor turns quota readings into states (normal -> warned -> blocked)
+// based on configurable thresholds with hysteresis to prevent flapping.
+// Push is paused through a PushController when quota is exhausted; pull
+// continues unaffected.
+//
+// cmd/homedrive wires it (PLAN.md §14 Phase 10, issue #337): the agent's
+// existing 5-minute quota refresh feeds each reading to Observe (so Drive is
+// asked once, and the same reading backs quota_used_pct in the status),
+// the syncer's QuotaGate is the PushController, and an upload refused with
+// a Drive storageQuotaExceeded error calls NoteExhausted. Run/Poll remain
+// for callers without such a refresh loop.
 package quota
 
 import (
@@ -12,36 +19,15 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/rcloneclient"
 )
 
-// QuotaInfo holds used/total byte counts returned by the remote filesystem.
-type QuotaInfo struct {
-	Used  int64
-	Total int64
-}
-
-// UsedPercent returns the quota usage as a percentage (0-100).
-// Returns 0 if Total is zero or negative (avoids division by zero).
-func (q QuotaInfo) UsedPercent() float64 {
-	if q.Total <= 0 {
-		return 0
-	}
-	return float64(q.Used) / float64(q.Total) * 100
-}
-
 // RemoteFS is the subset of the rclone client interface needed by the
-// quota monitor. Defined locally so this package compiles independently
-// of internal/rcloneclient.
-//
-// Deliberately left as a package-local, single-method interface rather
-// than importing rcloneclient.RemoteFS wholesale (issue #51 judgment
-// call): internal/quota is not yet wired into cmd/homedrive (orphaned
-// since Phase 10 -- see PLAN.md §14), and Go idiom favors small
-// consumer-defined interfaces. QuotaInfo mirrors the shape of
-// rcloneclient.Quota; if/when this package is wired up, that duplication
-// should be revisited alongside the wiring change, not speculatively now.
+// quota monitor: the one Quota method of rcloneclient.RemoteFS, declared
+// here as a small consumer-side interface so tests need no full remote.
 type RemoteFS interface {
-	Quota(ctx context.Context) (QuotaInfo, error)
+	Quota(ctx context.Context) (rcloneclient.Quota, error)
 }
 
 // Publisher is the subset of the MQTT publisher interface needed to emit
@@ -90,6 +76,24 @@ type Config struct {
 	// DryRun when true polls quota and logs transitions but does not
 	// actually pause or resume push workers.
 	DryRun bool
+	// Now is the clock; nil means time.Now. Injectable for tests.
+	Now func() time.Time
+}
+
+// NewConfig builds the monitor config from the config file thresholds. A
+// non-positive value means "not set" and takes the default; hysteresis is
+// always stopPushPct - 5.
+func NewConfig(warnPct, stopPushPct float64, dryRun bool) Config {
+	cfg := DefaultConfig()
+	if stopPushPct > 0 {
+		cfg.StopPushPct = stopPushPct
+	}
+	if warnPct > 0 {
+		cfg.WarnPct = warnPct
+	}
+	cfg.HysteresisPct = cfg.StopPushPct - 5
+	cfg.DryRun = dryRun
+	return cfg
 }
 
 // DefaultConfig returns the default quota configuration per PLAN.md.
@@ -124,7 +128,7 @@ type Monitor struct {
 
 	mu        sync.RWMutex
 	state     State
-	lastQuota QuotaInfo
+	lastQuota rcloneclient.Quota
 	lastPoll  time.Time
 	lastErr   error
 }
@@ -190,18 +194,36 @@ func (m *Monitor) Poll(ctx context.Context) {
 
 func (m *Monitor) poll(ctx context.Context) {
 	qi, err := m.remote.Quota(ctx)
-
-	m.mu.Lock()
-	m.lastPoll = time.Now()
 	if err != nil {
-		m.lastErr = fmt.Errorf("quota poll failed: %w", err)
-		m.mu.Unlock()
-		// State is not changed on poll errors — if push was already paused,
-		// the monitor stays blocked. Resuming without knowing quota level
-		// would be unsafe.
-		m.log.Error("quota poll failed", "error", err)
+		m.notePollError(err)
 		return
 	}
+	m.Observe(qi)
+}
+
+func (m *Monitor) now() time.Time {
+	if m.cfg.Now != nil {
+		return m.cfg.Now()
+	}
+	return time.Now()
+}
+
+// notePollError records a failed reading. State is not changed: if push was
+// already paused, the monitor stays blocked, since resuming without knowing
+// the quota level would be unsafe.
+func (m *Monitor) notePollError(err error) {
+	m.mu.Lock()
+	m.lastPoll = m.now()
+	m.lastErr = fmt.Errorf("quota poll failed: %w", err)
+	m.mu.Unlock()
+	m.log.Error("quota poll failed", "error", err)
+}
+
+// Observe applies one quota reading and performs the resulting state
+// transition. It is what the agent's shared quota refresh calls.
+func (m *Monitor) Observe(qi rcloneclient.Quota) {
+	m.mu.Lock()
+	m.lastPoll = m.now()
 	m.lastErr = nil
 	m.lastQuota = qi
 	pct := qi.UsedPercent()
@@ -215,6 +237,23 @@ func (m *Monitor) poll(ctx context.Context) {
 	if next != prev {
 		m.applyTransition(prev, next, pct)
 	}
+}
+
+// NoteExhausted forces the blocked state when an upload was refused for lack
+// of Drive storage (HTTP 403 storageQuotaExceeded), whatever the last reading
+// said (for example a stale one). It is a no-op when already blocked. The
+// next reading below the hysteresis threshold resumes pushes.
+func (m *Monitor) NoteExhausted() {
+	m.mu.Lock()
+	prev := m.state
+	if prev == StateBlocked {
+		m.mu.Unlock()
+		return
+	}
+	m.state = StateBlocked
+	pct := m.lastQuota.UsedPercent()
+	m.mu.Unlock()
+	m.applyTransition(prev, StateBlocked, pct)
 }
 
 // evaluate determines the next state given the current usage percentage
@@ -289,11 +328,16 @@ func (m *Monitor) emitEvent(eventType string, pct float64) {
 	if m.pub == nil {
 		return
 	}
+	m.mu.RLock()
+	used, total := m.lastQuota.Used, m.lastQuota.Total
+	m.mu.RUnlock()
 	topic := m.pub.Topic("events", eventType)
 	payload := map[string]any{
-		"ts":           time.Now().UTC().Format(time.RFC3339),
+		"ts":           m.now().UTC().Format(time.RFC3339),
 		"type":         eventType,
 		"used_percent": pct,
+		"used_bytes":   used,
+		"total_bytes":  total,
 	}
 	if err := m.pub.PublishJSON(topic, payload); err != nil {
 		m.log.Error("failed to publish quota event",

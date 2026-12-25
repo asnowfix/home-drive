@@ -50,8 +50,8 @@ func retryFunc(
 		if lastErr == nil {
 			return nil
 		}
-		if errors.Is(lastErr, ErrRootBlocked) {
-			return lastErr // retrying cannot help; the guard resumes the work
+		if errors.Is(lastErr, ErrRootBlocked) || errors.Is(lastErr, ErrPushPaused) || errors.Is(lastErr, ErrQuotaExhausted) {
+			return lastErr // retrying cannot help; the guard (or quota gate) resumes the work
 		}
 		if errors.Is(lastErr, ErrGoogleDocument) {
 			return lastErr // a native Google document is never uploaded over (#208)

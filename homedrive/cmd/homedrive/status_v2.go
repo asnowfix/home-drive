@@ -64,6 +64,7 @@ func (a *Agent) refreshQuota(ctx context.Context, now time.Time) {
 		a.quota.set(now, nil)
 		return
 	}
+	a.observeQuota(q)
 	if q.Total <= 0 {
 		a.quota.set(now, nil)
 		return
@@ -76,6 +77,9 @@ func (a *Agent) refreshQuota(ctx context.Context, now time.Time) {
 func (a *Agent) stateName() string {
 	if a.rootGuard.Block() != nil {
 		return homedrive.StateRootBlocked
+	}
+	if a.quotaBlocked() {
+		return homedrive.StateQuotaBlocked
 	}
 	if a.paused.Load() {
 		return homedrive.StatePaused

@@ -31,6 +31,10 @@ const (
 	// StateRootBlocked: local_root is missing or not the synced tree, so
 	// pull, push and bisync are paused (issue #170). Added in 2.1.
 	StateRootBlocked = "root_blocked"
+	// StateQuotaBlocked: Drive storage is at or above stop_push_pct (or an
+	// upload was refused for quota), so pushes are paused while pull keeps
+	// running (issue #337). A new enum value, not a schema change (§7).
+	StateQuotaBlocked = "quota_blocked"
 )
 
 // Window names used as keys of StatusV2.Counts (1h, 24h, 7d) and of

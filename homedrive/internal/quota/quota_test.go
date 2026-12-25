@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/rcloneclient"
 )
 
 func TestMonitor_NormalQuota(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 50, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 50, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -33,7 +35,7 @@ func TestMonitor_NormalQuota(t *testing.T) {
 }
 
 func TestMonitor_WarningEmitted(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 91, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 91, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -57,7 +59,7 @@ func TestMonitor_WarningEmitted(t *testing.T) {
 }
 
 func TestMonitor_QuotaExhausted(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 99, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 99, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -81,7 +83,7 @@ func TestMonitor_QuotaExhausted(t *testing.T) {
 }
 
 func TestMonitor_HysteresisResume(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 99, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 99, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -117,7 +119,7 @@ func TestMonitor_HysteresisResume(t *testing.T) {
 }
 
 func TestMonitor_HysteresisStaysBlocked(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 99, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 99, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -147,7 +149,7 @@ func TestMonitor_HysteresisStaysBlocked(t *testing.T) {
 }
 
 func TestMonitor_DuplicatePollNoReEmit(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 91, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 91, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -173,7 +175,7 @@ func TestMonitor_DuplicatePollNoReEmit(t *testing.T) {
 }
 
 func TestMonitor_DryRun(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 99, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 99, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, true) // dry-run = true
@@ -200,7 +202,7 @@ func TestMonitor_DryRun(t *testing.T) {
 
 func TestMonitor_QuotaPollError(t *testing.T) {
 	remote := &mockRemoteFS{
-		quota: QuotaInfo{Used: 50, Total: 100},
+		quota: rcloneclient.Quota{Used: 50, Total: 100},
 		err:   fmt.Errorf("network timeout"),
 	}
 	pub := &mockPublisher{}
@@ -222,7 +224,7 @@ func TestMonitor_QuotaPollError(t *testing.T) {
 }
 
 func TestMonitor_NilPublisher(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 91, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 91, Total: 100}}
 	push := &mockPushController{}
 	mon := NewMonitor(remote, nil, push, DefaultConfig(), slog.Default())
 
@@ -236,7 +238,7 @@ func TestMonitor_NilPublisher(t *testing.T) {
 }
 
 func TestMonitor_NilPushController(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 99, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 99, Total: 100}}
 	pub := &mockPublisher{}
 	mon := NewMonitor(remote, pub, nil, DefaultConfig(), slog.Default())
 
@@ -249,17 +251,17 @@ func TestMonitor_NilPushController(t *testing.T) {
 	}
 }
 
-func TestQuotaInfo_UsedPercent(t *testing.T) {
+func TestQuota_UsedPercent(t *testing.T) {
 	tests := []struct {
 		name string
-		qi   QuotaInfo
+		qi   rcloneclient.Quota
 		want float64
 	}{
-		{"half", QuotaInfo{Used: 50, Total: 100}, 50},
-		{"full", QuotaInfo{Used: 100, Total: 100}, 100},
-		{"empty", QuotaInfo{Used: 0, Total: 100}, 0},
-		{"zero_total", QuotaInfo{Used: 50, Total: 0}, 0},
-		{"negative_total", QuotaInfo{Used: 50, Total: -1}, 0},
+		{"half", rcloneclient.Quota{Used: 50, Total: 100}, 50},
+		{"full", rcloneclient.Quota{Used: 100, Total: 100}, 100},
+		{"empty", rcloneclient.Quota{Used: 0, Total: 100}, 0},
+		{"zero_total", rcloneclient.Quota{Used: 50, Total: 0}, 0},
+		{"negative_total", rcloneclient.Quota{Used: 50, Total: -1}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -272,7 +274,7 @@ func TestQuotaInfo_UsedPercent(t *testing.T) {
 }
 
 func TestMonitor_RunCancellation(t *testing.T) {
-	inner := &mockRemoteFS{quota: QuotaInfo{Used: 50, Total: 100}}
+	inner := &mockRemoteFS{quota: rcloneclient.Quota{Used: 50, Total: 100}}
 	pollCh := make(chan struct{}, 10)
 	remote := &notifyingRemoteFS{inner: inner, ch: pollCh}
 	pub := &mockPublisher{}
@@ -311,7 +313,7 @@ func TestMonitor_RunCancellation(t *testing.T) {
 
 func TestMonitor_FullLifecycle(t *testing.T) {
 	// Simulate: normal -> warned -> blocked -> hysteresis resume -> normal.
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 50, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 50, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)
@@ -366,7 +368,7 @@ func TestMonitor_FullLifecycle(t *testing.T) {
 }
 
 func TestMonitor_PollErrorWhileBlocked(t *testing.T) {
-	remote := &mockRemoteFS{quota: QuotaInfo{Used: 99, Total: 100}}
+	remote := &mockRemoteFS{quota: rcloneclient.Quota{Used: 99, Total: 100}}
 	pub := &mockPublisher{}
 	push := &mockPushController{}
 	mon := newTestMonitor(t, remote, pub, push, false)

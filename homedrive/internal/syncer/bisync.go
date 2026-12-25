@@ -46,6 +46,9 @@ type Bisync struct {
 	// gate vetoes a pass while local_root is not the synced tree (#170).
 	gate RootGate
 
+	// quotaGate skips uploads while Drive quota is exhausted (quota_gate.go).
+	quotaGate *QuotaGate
+
 	// lastSweep is when the periodic retention sweep last ran. Only
 	// read/written from execute(), which already holds b.mu exclusively,
 	// so it needs no separate lock.
@@ -377,6 +380,9 @@ func (b *Bisync) syncDiffs(
 			b.reportDeleteConflict(d)
 			conflicts++
 		}
+		if b.skipUploadForQuota(d) {
+			continue
+		}
 		switch d.Kind {
 		case DiffRemoteDeleted, DiffLocalDeleted:
 			if b.syncDelete(ctx, d) {
@@ -384,6 +390,7 @@ func (b *Bisync) syncDiffs(
 			}
 		case DiffLocalOnly, DiffLocalChanged:
 			err := b.syncLocalToRemote(ctx, d)
+			b.noteQuotaErr(err)
 			if isGoogleDocSkip(err) {
 				if b.skipGoogleDoc(d, err) {
 					conflicts++
