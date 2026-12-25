@@ -449,6 +449,11 @@ journal denominator counts only rows with a sync baseline that are not
 excluded. The Changes API pull path has no count guard of its own; it is
 covered by the `local_root` guard below.
 
+The block is held in memory only, so restarting the agent clears it and
+`allow-deletes` then answers 409. Run `homedrive ctl resync` first (or wait
+for the next hourly bisync) so the run is blocked again, then
+`allow-deletes` and `resync`.
+
 ### Symlinks are never synced
 
 A symlink inside `local_root` is skipped, whatever it points to (dangling,
