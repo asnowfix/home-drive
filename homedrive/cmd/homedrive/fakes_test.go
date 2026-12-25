@@ -128,7 +128,8 @@ func (f *fakeRemoteFS) Stat(_ context.Context, path string) (rcloneclient.Remote
 	defer f.mu.Unlock()
 	obj, ok := f.files[path]
 	if !ok {
-		return rcloneclient.RemoteObject{}, os.ErrNotExist
+		// Same contract as RcloneFS.Stat: a missing path is ErrNotFound.
+		return rcloneclient.RemoteObject{}, fmt.Errorf("stat %q: %w", path, rcloneclient.ErrNotFound)
 	}
 	return obj, nil
 }

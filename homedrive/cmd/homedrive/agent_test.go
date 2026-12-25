@@ -89,7 +89,7 @@ func newIntegrationTestAgentAudit(t *testing.T, audit syncer.AuditLogger) (*Agen
 	if err := a.buildWatcher(); err != nil {
 		t.Fatalf("build watcher: %v", err)
 	}
-	a.buildPushSyncer(noopPublisher{}, audit)
+	a.buildPushSyncer(noopPublisher{}, audit, nil)
 	a.buildPuller(noopPublisher{}, nil, nil)
 	a.buildBisync(noopPublisher{}, nil, nil)
 	if err := a.buildHTTPServer(); err != nil {

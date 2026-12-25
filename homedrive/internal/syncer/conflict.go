@@ -30,6 +30,10 @@ type ConflictResult struct {
 	// WinnerRemoteID is the Drive file ID of the uploaded local winner
 	// (empty unless the local copy won).
 	WinnerRemoteID string
+
+	// WinnerObject is the remote object the local winner was uploaded as
+	// (zero unless the local copy won).
+	WinnerObject RemoteObject
 }
 
 // conflictDeps groups the per-Puller dependencies resolveConflict needs
@@ -232,6 +236,7 @@ func resolveConflict(
 			return ConflictResult{}, fmt.Errorf("uploading local winner %s: %w", path, err)
 		}
 		result.WinnerRemoteID = obj.RemoteID
+		result.WinnerObject = obj
 	}
 
 	// Emit conflict.resolved event.
