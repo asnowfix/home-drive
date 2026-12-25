@@ -281,9 +281,24 @@ func (b *Bisync) syncRemoteToLocal(ctx context.Context, d FileDiff) error {
 	}
 	b.auditFile("pull", d.Path, "", "")
 
+	return b.journalPulled(d, localPath)
+}
+
+// journalPulled records a file just downloaded to localPath. LocalMtime is
+// the mtime the file really has on disk, not the listed remote mtime: the
+// watcher echo guard and the next bisync's classify both compare the local
+// file against it (+-1s), so a stale value (DownloadFile failed to preserve
+// the mtime, or the object moved between listing and download) made the
+// pulled file look locally modified and it was pushed straight back, on
+// every bisync (issue #325). The puller's recordDownload does the same.
+func (b *Bisync) journalPulled(d FileDiff, localPath string) error {
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return fmt.Errorf("stat after download %s: %w", d.Path, err)
+	}
 	return b.journal.Put(JournalEntry{
 		Path:         d.Path,
-		LocalMtime:   d.RemoteInfo.ModTime,
+		LocalMtime:   info.ModTime(),
 		RemoteMtime:  d.RemoteInfo.ModTime,
 		RemoteMD5:    d.RemoteInfo.MD5,
 		RemoteID:     d.RemoteInfo.RemoteID,
@@ -415,15 +430,7 @@ func (b *Bisync) resolveRemoteWins(ctx context.Context, d FileDiff) error {
 		return fmt.Errorf("download %s: %w", d.Path, err)
 	}
 
-	if err := b.journal.Put(JournalEntry{
-		Path:         d.Path,
-		LocalMtime:   d.RemoteInfo.ModTime,
-		RemoteMtime:  d.RemoteInfo.ModTime,
-		RemoteMD5:    d.RemoteInfo.MD5,
-		RemoteID:     d.RemoteInfo.RemoteID,
-		LastSyncedAt: b.clock.Now(),
-		LastOrigin:   "remote",
-	}); err != nil {
+	if err := b.journalPulled(d, localPath); err != nil {
 		return fmt.Errorf("journal put %s: %w", d.Path, err)
 	}
 

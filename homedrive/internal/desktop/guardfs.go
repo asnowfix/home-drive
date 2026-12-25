@@ -245,6 +245,7 @@ func (g *GuardFs) Move(ctx context.Context, src rclonefs.Object, remote string) 
 	doneTo(err)
 	if err == nil {
 		g.moved(from, remote, snap)
+		g.relay.localChange(remote)
 	}
 	return g.wrapMoved(o, err, remote, to != remote)
 }
@@ -264,6 +265,9 @@ func (g *GuardFs) Copy(ctx context.Context, src rclonefs.Object, remote string) 
 	done := g.expectName(remote)
 	o, err := do.Copy(ctx, unwrapObject(src), remote)
 	done(err)
+	if err == nil {
+		g.relay.localChange(remote)
+	}
 	return g.wrapResult(o, err)
 }
 
@@ -289,6 +293,7 @@ func (g *GuardFs) DirMove(ctx context.Context, src rclonefs.Fs, srcRemote, dstRe
 		g.snaps.delPrefix(srcRemote)
 		g.transfers.delPrefix(srcRemote)
 		g.issues.ClearPrefix(srcRemote)
+		g.relay.localChange(dstRemote)
 	}
 	return err
 }

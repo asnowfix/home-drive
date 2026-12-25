@@ -398,6 +398,18 @@ pin <path>` / `unpin <path>` over the HTTP control port, persisted in the store.
   cache file does not download the whole file either: the pinner must read each
   file fully once after a change (rclone caches by ranges).
 
+**Files added after the pin (#328).** A pin covers the folder, not the files that
+existed when it was made. A file that appears later is pinned too: it is read in
+full into the cache and counted in the root's size, whether it came from Drive
+(the change poll) or from the mount (GuardFs reports a create, write, copy or
+move into the folder after the remote call succeeded, and the pinner revisits
+that root after its 2 s debounce instead of waiting for the one-minute pass).
+Each pass refreshes the root's size from the listing it just made. The in-memory
+total (`pinned_bytes` in `GET /v1/mount`) follows every pass; `pins.json` is
+rewritten at most every 30 s for size changes alone, and on stop. If growth
+pushes the total over the 80% limit, nothing is unpinned: the agent logs a WARN
+and `pinned_bytes` exceeds `pin_limit_bytes` in the mount document.
+
 **O2 (upstream patch): a real keep-set.** Add to `vfscommon.Options` a predicate
 consulted in `purgeOverQuota`/`purgeOld` and make `Setattr`-mtime refresh `ATime`.
 That is two small changes in `vfs/vfscache/cache.go` and `item.go`; whether
