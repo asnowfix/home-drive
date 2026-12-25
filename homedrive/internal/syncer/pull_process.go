@@ -31,6 +31,9 @@ func (p *Puller) processChange(ctx context.Context, ch Change) error {
 			"op", "pull", "origin", "remote", "path", ch.Path)
 		return nil
 	}
+	// One path at a time against the push and bisync, from the journal read
+	// to the journal write (#342). Taken after bisyncMu (held by the caller).
+	defer p.cfg.PathLocks.Lock(ch.Path)()
 	if ch.Deleted {
 		return p.recordUnrecordedDelete(ch, p.processDelete(ctx, ch, start))
 	}

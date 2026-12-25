@@ -63,6 +63,9 @@ type Syncer struct {
 	// bisyncMu coordinates push workers (RLock) with bisync (Lock).
 	bisyncMu *sync.RWMutex
 
+	// paths serialises work on one path with the Puller and bisync (#342).
+	paths *PathLocks
+
 	// sleepFn is injectable for testing; defaults to contextSleep.
 	sleepFn func(context.Context, time.Duration)
 
@@ -105,6 +108,12 @@ func WithBisyncMutex(mu *sync.RWMutex) Option {
 	return func(s *Syncer) { s.bisyncMu = mu }
 }
 
+// WithPathLocks sets the per-path lock set shared with the Puller and
+// bisync (issue #342). Without it the Syncer keeps a private set.
+func WithPathLocks(l *PathLocks) Option {
+	return func(s *Syncer) { s.paths = l }
+}
+
 // WithRecorder sets the statistics Recorder notified once per final push
 // outcome (after retries).
 func WithRecorder(r Recorder) Option {
@@ -138,6 +147,7 @@ func New(
 		publisher: publisher,
 		logger:    logger,
 		bisyncMu:  &sync.RWMutex{},
+		paths:     NewPathLocks(),
 		sleepFn:   contextSleep,
 		nowFn:     time.Now,
 	}
@@ -258,14 +268,19 @@ func (s *Syncer) handleEvent(ctx context.Context, ev Event) {
 
 	var obj *RemoteObject
 	var rm removeOutcome
+	// The path lock is taken per attempt (never across a backoff sleep) and,
+	// after a successful attempt, kept until the journal write below (#342).
+	var kept keptLock
+	defer kept.Release()
 	blocked, err := s.retryGated(ctx, logger, ev.Op.String(), func(ctx context.Context) error {
-		var execErr error
-		if ev.Op == OpRemove {
-			rm, execErr = s.execRemove(ctx, ev.Path)
+		return kept.attempt(s.paths, func() (execErr error) {
+			if ev.Op == OpRemove {
+				rm, execErr = s.execRemove(ctx, ev.Path)
+				return execErr
+			}
+			obj, execErr = s.execEvent(ctx, ev)
 			return execErr
-		}
-		obj, execErr = s.execEvent(ctx, ev)
-		return execErr
+		}, ev.Path)
 	})
 	if blocked {
 		return // nothing was attempted: no journal change, no failure event

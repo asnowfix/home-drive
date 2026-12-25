@@ -88,6 +88,9 @@ func (p *Puller) removeSyncedFile(
 		logThroughSymlink(p.log, "pull_delete", e.Path, err)
 		return false, nil
 	}
+	// The folder's own path is already held by processChange; each
+	// descendant is taken alone (it sorts after the folder: same order).
+	defer p.cfg.PathLocks.Lock(e.Path)()
 	info, err := os.Lstat(localPath)
 	switch {
 	case os.IsNotExist(err):

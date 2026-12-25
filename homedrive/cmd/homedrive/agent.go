@@ -83,6 +83,10 @@ type Agent struct {
 	// (Lock). See PLAN.md §7.2.
 	bisyncMu *sync.RWMutex
 
+	// pathLocks serialises one path across push, pull and bisync (#342).
+	// Lock order: bisyncMu, then path locks.
+	pathLocks *syncer.PathLocks
+
 	httpSrv *httpctl.Server
 
 	// pushEvents/pushRenames are the channels between the watcher pump
@@ -181,6 +185,7 @@ func newAgent(ctx context.Context, opts AgentOpts) (*Agent, error) {
 		rfs:              rfs,
 		mqttReal:         mqttReal,
 		bisyncMu:         &sync.RWMutex{},
+		pathLocks:        syncer.NewPathLocks(),
 		pushEvents:       make(chan syncer.Event, cfg.Push.Workers*4+4),
 		pushRenames:      make(chan syncer.DirRename, cfg.Push.Workers*4+4),
 	}
@@ -329,6 +334,7 @@ func (a *Agent) buildPushSyncer(pub syncer.Publisher, audit syncer.AuditLogger, 
 		pub,
 		a.log,
 		syncer.WithBisyncMutex(a.bisyncMu),
+		syncer.WithPathLocks(a.pathLocks),
 		syncer.WithRecorder(a.stats),
 		syncer.WithRootGate(a.rootGuard),
 		syncer.WithDeleteGuard(a.deleteGuard),
@@ -357,6 +363,7 @@ func (a *Agent) buildPuller(pub syncer.Publisher, audit syncer.AuditLogger, audi
 			Gate:           a.rootGuard,
 			DryRun:         a.cfg.DryRun,
 			Recorder:       a.stats,
+			PathLocks:      a.pathLocks,
 		},
 		a.rfs,
 		js,
@@ -389,16 +396,17 @@ func (a *Agent) buildBisync(pub syncer.Publisher, rawAudit io.Writer, auditor *s
 			MaxDeletePct:   derefInt(a.cfg.Bisync.MaxDeletePct),
 			Remover:        a.localRemover(),
 		},
-		Links:    a.symlinkTracker(),
-		Remote:   a.rfs,
-		Journal:  &bisyncJournalAdapter{j: a.journal},
-		MQTT:     pub,
-		Audit:    rawAudit,
-		Logger:   a.log,
-		Mu:       a.bisyncMu,
-		Auditor:  auditor,
-		Gate:     a.rootGuard,
-		Recorder: a.stats,
+		Links:     a.symlinkTracker(),
+		Remote:    a.rfs,
+		Journal:   &bisyncJournalAdapter{j: a.journal},
+		MQTT:      pub,
+		Audit:     rawAudit,
+		Logger:    a.log,
+		Mu:        a.bisyncMu,
+		PathLocks: a.pathLocks,
+		Auditor:   auditor,
+		Gate:      a.rootGuard,
+		Recorder:  a.stats,
 	})
 	a.bisync = b
 }

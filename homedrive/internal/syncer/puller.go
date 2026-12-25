@@ -72,6 +72,10 @@ type PullerConfig struct {
 	// (download, delete, conflict, Changes API poll). Dry-run records
 	// nothing.
 	Recorder Recorder
+
+	// PathLocks is the per-path lock set shared with the push syncer and
+	// bisync (issue #342); nil gives the Puller a private set.
+	PathLocks *PathLocks
 }
 
 // Puller polls the Drive Changes API and downloads remote modifications.
@@ -122,6 +126,9 @@ func NewPuller(
 	}
 	if clockFn == nil {
 		clockFn = time.Now
+	}
+	if cfg.PathLocks == nil {
+		cfg.PathLocks = NewPathLocks()
 	}
 	if log == nil {
 		log = slog.Default()
