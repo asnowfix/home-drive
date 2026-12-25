@@ -31,6 +31,9 @@ type Bisync struct {
 	// Bisync takes Lock(); push workers take RLock().
 	mu *sync.RWMutex
 
+	// paths is the per-path lock set shared with push and pull (#342).
+	paths *PathLocks
+
 	// forceCh receives signals from the /resync endpoint.
 	forceCh chan struct{}
 
@@ -130,6 +133,10 @@ type BisyncOpts struct {
 	Logger  *slog.Logger  // defaults to slog.Default()
 	Mu      *sync.RWMutex // shared push/bisync mutex
 
+	// PathLocks is the per-path lock set shared with the push syncer and
+	// the Puller (issue #342); a private one is created otherwise.
+	PathLocks *PathLocks
+
 	// Auditor, if non-nil, receives "conflict_gc" JSONL lines from the
 	// retention GC (PLAN.md §11.5). Distinct from Audit (the
 	// BisyncAuditEntry writer for bisync-pass summaries): this is the
@@ -186,6 +193,7 @@ func NewBisync(opts BisyncOpts) (*Bisync, chan<- struct{}) {
 		clock:   clk,
 		log:     logger,
 		mu:      mu,
+		paths:   pathLocks(opts.PathLocks),
 		forceCh: forceCh,
 		auditor: opts.Auditor,
 		gate:    opts.Gate,
@@ -373,54 +381,66 @@ func (b *Bisync) syncDiffs(
 		if ctx.Err() != nil {
 			break
 		}
-		if d.DeleteConflict {
-			b.reportDeleteConflict(d)
-			conflicts++
-		}
-		switch d.Kind {
-		case DiffRemoteDeleted, DiffLocalDeleted:
-			if b.syncDelete(ctx, d) {
-				b.deleted++
-			}
-		case DiffLocalOnly, DiffLocalChanged:
-			err := b.syncLocalToRemote(ctx, d)
-			if isGoogleDocSkip(err) {
-				if b.skipGoogleDoc(d, err) {
-					conflicts++
-				}
-				continue
-			}
-			b.recordDiff(OutBisyncPush, DirUp, d.LocalInfo.Size, d, err)
-			if err != nil {
-				b.log.Error("bisync push failed",
-					"path", d.Path, "error", err)
-				continue
-			}
-			pushed++
-		case DiffRemoteOnly, DiffRemoteChanged:
-			err := b.syncRemoteToLocal(ctx, d)
-			b.recordDiff(OutBisyncPull, DirDown, d.RemoteInfo.Size, d, err)
-			if err != nil {
-				if errors.Is(err, ErrDanglingShortcut) {
-					b.skipDangling(d, err)
-					continue
-				}
-				b.log.Error("bisync pull failed",
-					"path", d.Path, "error", err)
-				continue
-			}
-			pulled++
-		case DiffConflict:
-			err := b.resolveConflict(ctx, d)
-			b.recordDiff(OutConflict, "", 0, d, err)
-			if err != nil {
-				b.log.Error("bisync conflict resolution failed",
-					"path", d.Path, "error", err)
-			}
-			conflicts++
+		p, l, c, del := b.syncDiff(ctx, d)
+		pushed, pulled, conflicts = pushed+p, pulled+l, conflicts+c
+		if del {
+			b.deleted++
 		}
 	}
 	return pushed, pulled, conflicts
+}
+
+// syncDiff applies one diff under its path lock (#342): the lock covers the
+// remote call and the journal write of the op.
+func (b *Bisync) syncDiff(
+	ctx context.Context, d FileDiff,
+) (pushed, pulled, conflicts int, deleted bool) {
+	defer b.paths.Lock(d.Path)()
+	if d.DeleteConflict {
+		b.reportDeleteConflict(d)
+		conflicts++
+	}
+	switch d.Kind {
+	case DiffRemoteDeleted, DiffLocalDeleted:
+		deleted = b.syncDelete(ctx, d)
+	case DiffLocalOnly, DiffLocalChanged:
+		err := b.syncLocalToRemote(ctx, d)
+		if isGoogleDocSkip(err) {
+			if b.skipGoogleDoc(d, err) {
+				conflicts++
+			}
+			return
+		}
+		b.recordDiff(OutBisyncPush, DirUp, d.LocalInfo.Size, d, err)
+		if err != nil {
+			b.log.Error("bisync push failed",
+				"path", d.Path, "error", err)
+			return
+		}
+		pushed++
+	case DiffRemoteOnly, DiffRemoteChanged:
+		err := b.syncRemoteToLocal(ctx, d)
+		b.recordDiff(OutBisyncPull, DirDown, d.RemoteInfo.Size, d, err)
+		if err != nil {
+			if errors.Is(err, ErrDanglingShortcut) {
+				b.skipDangling(d, err)
+				return
+			}
+			b.log.Error("bisync pull failed",
+				"path", d.Path, "error", err)
+			return
+		}
+		pulled++
+	case DiffConflict:
+		err := b.resolveConflict(ctx, d)
+		b.recordDiff(OutConflict, "", 0, d, err)
+		if err != nil {
+			b.log.Error("bisync conflict resolution failed",
+				"path", d.Path, "error", err)
+		}
+		conflicts++
+	}
+	return pushed, pulled, conflicts, deleted
 }
 
 // recordDiff reports the final result of one per-file bisync operation.
@@ -478,4 +498,12 @@ func (b *Bisync) publishEvent(event BisyncEvent) {
 			"error", err,
 		)
 	}
+}
+
+// pathLocks returns l, or a fresh private set when l is nil.
+func pathLocks(l *PathLocks) *PathLocks {
+	if l == nil {
+		return NewPathLocks()
+	}
+	return l
 }

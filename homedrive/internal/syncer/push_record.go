@@ -24,8 +24,14 @@ func (s *Syncer) handleDirRename(ctx context.Context, dr DirRename) {
 	s.bisyncMu.RLock()
 	defer s.bisyncMu.RUnlock()
 
+	var kept keptLock
+	defer kept.Release()
 	blocked, err := s.retryGated(ctx, logger, "dir_rename", func(ctx context.Context) error {
-		return s.remote.MoveDir(ctx, dr.From, dr.To)
+		// Both ends (sorted by PathLocks) per attempt, kept until the prefix
+		// rewrite below. Files beneath them are not locked individually.
+		return kept.attempt(s.paths, func() error {
+			return s.remote.MoveDir(ctx, dr.From, dr.To)
+		}, dr.From, dr.To)
 	})
 	if blocked {
 		return
