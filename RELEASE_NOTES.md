@@ -6,7 +6,7 @@ Adds desktop mode: your Google Drive mounted on `~/HomeDrive`, with files
 fetched when you open them and kept in a local cache. NAS mode, the two-way
 sync of a local folder, is unchanged apart from the fixes listed below.
 Desktop mode is Linux only and Google Drive only. Built and tested as release
-candidates `0.2.0-rc1` to `0.2.0-rc6` on the maintainer's desktop (Ubuntu,
+candidates `0.2.0-rc1` to `0.2.0-rc9` on the maintainer's desktop (Ubuntu,
 GNOME) and NAS (Raspberry Pi, Debian 12).
 
 ### Desktop mode (new)
@@ -27,6 +27,10 @@ GNOME) and NAS (Raspberry Pi, Debian 12).
 - Pinning ("Keep offline"): pinned files and folders stay in the cache, up to
   80% of its size. A control API on a Unix socket and `homedrive ctl desktop`
   show the mount state, pins and recent changes (#217).
+- A file added to a pinned folder after the pin, locally or from Drive, is
+  downloaded and kept too, and counts toward the pinned size. If a pinned
+  folder grows past the limit, the agent logs a warning and unpins nothing
+  (#328).
 - Google Docs, Sheets, Slides, Drawings, Forms, Sites and My Maps appear as
   small link files (`<name>.gdoc.html`, `.gsheet.html`, `.gslides.html`,
   `.gdraw.html`, `.gform.html`, `.gsite.html`, `.gmap.html`, and `.glink.html`
@@ -53,6 +57,15 @@ GNOME) and NAS (Raspberry Pi, Debian 12).
   Before, each change to one logged an ERROR "object not found", because
   they have no content to download. Push and the hourly bisync already
   skipped them (#321).
+- A Google Doc and a real `.docx` with the same name in the same folder no
+  longer make the hourly bisync pull the file and push it back every hour.
+  rclone lists a Doc under its export name, so the two collided. The bisync
+  listing now skips Google-native files (#325).
+- Looking a path up on Drive (to check, download, move, delete or update a
+  file) never resolves to a Google-native file any more. Before, deleting the
+  local `X.docx` could trash the Google Doc `X` on Drive, and a real file
+  sharing its name with a Doc could not be updated. When both exist, the real
+  file is used (#331).
 
 ### Packaging
 
@@ -72,6 +85,10 @@ GNOME) and NAS (Raspberry Pi, Debian 12).
   mount stops (#314).
 - Google-native documents are still not copied to the NAS, only skipped.
   Use desktop mode to open them.
+- On the NAS, a Word or PowerPoint copy of a Google Doc downloaded by an
+  earlier release and edited locally since is kept, and its upload is skipped
+  at every bisync: Drive refuses to overwrite a Google Doc with it. Rename it
+  to keep it as a real file.
 - `pins:` in the configuration file and MQTT/Home Assistant for the desktop
   agent are not in this release (#180).
 
@@ -79,6 +96,16 @@ GNOME) and NAS (Raspberry Pi, Debian 12).
 
 NAS mode: drop-in replacement for v0.1.2. No configuration, schema or MQTT
 changes; the package restarts `homedrive@<user>.service` itself.
+
+Earlier releases' hourly bisync downloaded Google Docs to the NAS as Word or
+PowerPoint copies (`.docx`, `.pptx`). This release no longer treats those as
+Drive files, so its first bisync plans to remove them from the NAS. If there
+are more than 50, the mass-deletion guard blocks the run and logs a WARN.
+Check the listed paths, then run `homedrive ctl allow-deletes` and
+`homedrive ctl resync` once. The copies go to the local trash
+(`.Trash-<uid>` in `local_root`); the Google Docs on Drive are not touched.
+The block is held in memory, so after a restart wait for the next bisync (or
+run `homedrive ctl resync`) before allowing it.
 
 Desktop mode is opt-in. Create the token file, then
 `systemctl --user enable --now homedrive-desktop.service` (see
