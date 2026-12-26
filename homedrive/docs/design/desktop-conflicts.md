@@ -558,20 +558,10 @@ Review questions: does any method call `inner` instead of `g.remote`? Does every
 `Update` path end in `rebind`? Are `OpenWriterAt`, `OpenChunkWriter`, `PutStream`,
 `PutUnchecked` absent from `Features()`? Is the arm64 size delta in the PR?
 
-## 12. Child issues
+## 12. Delivery
 
-One PR each, in order; sizes include tests (*inferred*), each under ~700 lines.
-
-| # | Title | Depends on | Size | Files | Verified by |
-|---|---|---|---|---|---|
-| C1 | `cacheprobe`: expose `Fingerprint` and `Dirty` | none | ~80 | `cacheprobe/cacheprobe.go`, its tests, `cacheprobe_rclone_test.go` | pinned test: keys present; a dirty item keeps its old fingerprint after a remote change |
-| C2 | `GuardFs` skeleton: pass-through, features, unwrapping, `guardObject` with `rebind`, `notifyRelay`, `fakeDriveFs`, wiring; `fs/hash` allow-list entry | allow-list approval | ~650 | `guardfs.go`, `guardobj.go`, `guardnotify.go`, `fakedrive_test.go` (+ tests), `mounter_rclone.go`, AGENTS.md, rclone-import skill | identical cache paths and fingerprints; no bypass features; unwrapping; relay; existing desktop tests unchanged |
-| C3 | Base and decision, detect-only: base resolution (6.3) with snapshots in `Move`/`SetModTime` and the transfer table, copy rule, decision table, plain update / nothing-to-upload with rebinding. A detected conflict is logged (WARN) and uploaded as today. | C1, C2 | ~600 | `conflict_base.go`, `conflict_guard.go` (+ tests), `guardfs.go`, `guardobj.go` | `TestGuard_AtomicSave`, `UpdateRebindsDst`, `MoveSnapshotsBase`, `SetModTime_Dirty`, copy-rule and detection rows |
-| C4 | Resolutions and events: 6.5.1-6.5.3, naming and copy reuse, `conflictEvents`, audit log, desktop subsection of the conflict skill | C3 | ~650 | `conflict_resolve.go`, `conflict_names.go`, `conflict_events.go` (+ tests), `run.go`, skill | the resolution rows of section 11 |
-| C5 | Integration tests under a real VFS; desktop-mode.md 8.5/8.7 update; PLAN.md D4 tick | C4 | ~400 | `conflict_rclone_test.go`, docs | section 11 integration list; convergence time in the PR |
-
-C1 and C2 can be reviewed in parallel. C3 alone is safe to merge: it changes no
-upload outcome except that updates go to `cur`'s ID with `dst` rebound.
+Delivered in 0.2.0 through #244 to #248 (C1 to C5). `RELEASE_NOTES.md` has the
+summary.
 
 ## 13. Decisions
 

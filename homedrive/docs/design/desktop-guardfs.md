@@ -1003,26 +1003,10 @@ hang switch:
 - Is every new method of `boundedFs` in the class table?
 - Does `Inject` stay out of the tee?
 
-## 11. Children (one PR each unless stated; each under ~700 lines)
+## 11. Delivery
 
-D4's children are #244 (C1 cacheprobe), #245 (C2 GuardFs skeleton), #246 (C3
-detect-only), #247 (C4 resolutions and events) and #248 (C5 integration).
-
-| # | Title | Depends on | Size | Files | Verified by |
-|---|---|---|---|---|---|
-| C0 | M2 trash measurement on an isolated instance (`gio trash`, `x-gvfs-notrash`); result posted on #177 | none (a D1 build) | no PR | none | the #177 comment decides C8 |
-| C1 | rclone options for desktop (`ConnectTimeout` 5 s, `Timeout` = `idle_timeout`, `LowLevelRetries` 3); config keys `remote.call_timeout` (5 s; 0 disables, else 1-120 s) and `remote.idle_timeout` (30 s, ≥ `call_timeout`) | none (can land before D4) | ~120 | `config.go`, `mounter_rclone.go` (+ tests), the `desktop.yaml` example | config table tests; `fs.GetConfig` values after `prepareRclone` |
-| C2 | `call` helper, abandoned cap, classifier, breaker (probe slot, upload rule, rule M3), reachability state, clock | none (no wiring) | ~450 | `remote_call.go`, `remote_classify.go`, `remote_health.go` (+ tests) | `TestBoundedCall_*`, `TestClassify_*`, `TestBreaker_*` |
-| C3 | `boundedFs`: `fs.Fs` methods and features (incl. `PutUnchecked`, `Shutdown`, `CleanUp`), `ListP`-based listing, sentinels, unknown-destination set, wiring as `g.remote` | C1, C2, #245 | ~550 | `remote_bound.go`, `remote_unknowndest.go` (+ tests), `guardfs.go` constructor, `mounter_rclone.go` | `TestBoundedFs_Features`, `TestUnknownDest_*`, sentinel test, the `fs.Fs` half of `EveryMethodBounded` |
-| C4 | `boundedObject` (`Open` time-to-first-byte and late close; `Update`, `Remove`, `SetModTime`), the pinned pacer test, VFS integration tests | C3 | ~500 | `remote_boundobj.go`, `remote_rclone_test.go` (+ tests) | the `fs.Object` half of `EveryMethodBounded`; `TestPacer_CancelResetsSleep`; the integration list |
-| C5 | `drive.reachable` in `/v1/mount`, `drive_reachable`, mount record on change | C3 | ~120 | `remote_health.go`, `run.go` (+ tests) | handler test: null before the first call, then true or false with times |
-| C6 | `IssueTable`, `status.IssueSource` and merge rule, `transfer_errors`, item records | C4; #245 hard; land after #247 to avoid conflicts in `guardfs.go`/`guardobj.go` | ~300 | `issues.go`, `guardfs.go`, `guardobj.go`, `status/status.go`, `status_wiring.go` (+ tests) | `TestIssueTable_*`, status table tests |
-| C7 | `SetFeed`/`SetPins` and `run.go` wiring, the `ChangeNotify` tee (Inject excluded), `Remove`/`Rmdir`/`Purge` records, `remote_changes` | #245 (independent of C2-C6) | ~250 | `guardnotify.go`, `guardfs.go`, `guardobj.go`, `run.go`, `feed_wiring.go` (+ tests) | `TestNotifyRelay_TeeOrder`, `TestRemoveRecords_*` |
-| C8 | **Conditional on C0**: `.Trash-*` guard at the mount root, as the `x-gvfs-notrash` option or the hide-and-refuse form | C0 showing creation; #245 | ~20 or ~150 | `mounter_rclone.go` or `trashguard.go` (+ tests) | `TestTrashGuard_*`; C0 re-run shows "Delete permanently" |
-| C9 | docs: desktop-mode.md edits (section 14), PLAN.md D2 tick, M1 results | C3-C7 (C8 if built) | ~80 | docs | review |
-
-C0, C1 and C2 can start now; C7 can start as soon as #245 merges. C5, C6 and C7 are
-independent of each other. Total about 2,350 lines including tests, plus C8 if built.
+Delivered in 0.2.0 through epic #252 (C0 to C9; C8 as the `.Trash-*` guard at
+the mount root, #262). `RELEASE_NOTES.md` has the summary.
 
 ## 12. Decisions
 
@@ -1085,32 +1069,4 @@ Not established, and what settles it:
 
 ## 14. Edits for desktop-mode.md (applied in C9, #263; desktop-mode.md has the final wording)
 
-- **Section 8.1** (topology): under `desktop.GuardFs`, replace "short remote timeouts:
-  EIO instead of minute-long hangs" with "via `boundedFs` (D2): per-call deadline,
-  breaker, reachability; see desktop-guardfs.md", and add "IssueTable, change-feed tee,
-  deletion records (D2)". Replace "events to MQTT + audit log + store journal" with D4's
-  actual sinks (audit log; MQTT in D5; no store journal, per desktop-conflicts.md
-  section 6.3).
-- **Section 8.4** (offline): replace "applied in `GuardFs` or via rclone's
-  `--contimeout`/`--timeout`/`--low-level-retries` equivalents" with: "applied in
-  `GuardFs` (desktop-guardfs.md): the trial's flags could not bound it, because the time
-  goes into the Drive pacer's escalating shared sleep and the OAuth refresh loop, which
-  ignore deadlines. Options are set too (`ConnectTimeout` 5 s, `Timeout` 30 s,
-  `LowLevelRetries` 3)." Add: "`EIO` within `remote.call_timeout` (5 s), then
-  immediately while Drive stays unreachable. A download that stalls after its first
-  byte takes about 30 s + 55 s (rclone's downloader retry). `EIO` on a mutation does not
-  prove it was not applied."
-- **Section 8.8** (local trash): replace "Unverified and to be measured in D1 … (whose
-  effect is the Drive trash)" with C0's result. If the folder was not created: "Measured
-  on <date> (#177): GLib does not create `.Trash-<uid>` on the mount." If it was:
-  "Measured on <date>: GLib creates `.Trash-<uid>` on the mount. D2 prevents it
-  (`x-gvfs-notrash`, or hiding and refusing `.Trash` and `.Trash-<digits>` at the root,
-  the names NAS mode excludes), so 'Move to Trash' falls back to 'Delete permanently',
-  whose effect is the Drive trash."
-- **Section 11** (phases), D2 bullet: "`GuardFs` bounded remote calls (`boundedFs`:
-  deadlines, breaker), `EIO` within seconds (section 8.4); `IssueTable`, `ChangeNotify`
-  tee, `Remove` records and `drive.reachable` (nautilus-extension.md Q13); the
-  `.Trash-*` question measured and guarded only if needed (8.8). The `GuardFs` skeleton
-  itself is built by D4 (#245). Design: desktop-guardfs.md, children C0-C9."
-- **Section 12**: move the `.Trash-<uid>` handling from "settled by default" to answered,
-  with C0's result.
+Applied in C9 (#263); desktop-mode.md has the final wording.
