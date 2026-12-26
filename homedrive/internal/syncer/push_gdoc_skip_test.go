@@ -37,6 +37,10 @@ func newGdocPushWorld(t *testing.T, maxAttempts int, copyErr error) *gdocPushWor
 		rec: &fakeRecorder{}, logs: &bytes.Buffer{}, root: t.TempDir(),
 	}
 	w.remote.Seed(gdocName, skipT0, "")
+	// RemoteFS.Stat never returns a Google-native document (#331): the
+	// pre-upload check sees no remote file and the upload's own
+	// ErrGoogleDocument (mocked below) drives the skip.
+	w.remote.statErr = ErrRemoteNotFound
 	w.remote.copyErr = func(string) error { return copyErr }
 	cfg := DefaultConfig()
 	cfg.Workers = 1

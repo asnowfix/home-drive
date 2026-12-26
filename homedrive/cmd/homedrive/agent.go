@@ -196,7 +196,7 @@ func newAgent(ctx context.Context, opts AgentOpts) (*Agent, error) {
 		a.closeResources()
 		return nil, err
 	}
-	a.buildPushSyncer(pub, auditAdapter)
+	a.buildPushSyncer(pub, auditAdapter, auditor)
 	a.buildPuller(pub, auditAdapter, auditor)
 	a.buildBisync(pub, rawAudit, auditor)
 	if err := a.buildHTTPServer(); err != nil {
@@ -303,7 +303,7 @@ func (a *Agent) buildWatcher() error {
 }
 
 // buildPushSyncer constructs the push worker pool per cfg.Push.
-func (a *Agent) buildPushSyncer(pub syncer.Publisher, audit syncer.AuditLogger) {
+func (a *Agent) buildPushSyncer(pub syncer.Publisher, audit syncer.AuditLogger, auditor *store.Auditor) {
 	pushCfg := syncer.Config{
 		Workers: a.cfg.Push.Workers,
 		Retry: syncer.RetryConfig{
@@ -313,6 +313,11 @@ func (a *Agent) buildPushSyncer(pub syncer.Publisher, audit syncer.AuditLogger) 
 		},
 		DryRun:    a.cfg.DryRun,
 		LocalRoot: a.cfg.LocalRoot,
+
+		ConflictPolicy: syncer.ConflictPolicy(a.cfg.Conflict.Policy),
+		Matcher:        a.oldSuffixMatcher,
+		Retention:      retentionPolicy(a.cfg.Conflict.Retention),
+		Auditor:        auditor,
 	}
 	js := store.NewJournalStore(a.journal, a.log)
 	js.Matcher = a.oldSuffixMatcher

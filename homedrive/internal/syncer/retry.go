@@ -53,6 +53,9 @@ func retryFunc(
 		if errors.Is(lastErr, ErrRootBlocked) {
 			return lastErr // retrying cannot help; the guard resumes the work
 		}
+		if errors.Is(lastErr, errPushConflictHandled) {
+			return lastErr // the push was resolved as a conflict (#336)
+		}
 		if errors.Is(lastErr, ErrGoogleDocument) {
 			return lastErr // a native Google document is never uploaded over (#208)
 		}

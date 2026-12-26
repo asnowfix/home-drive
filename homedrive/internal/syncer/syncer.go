@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/asnowfix/home-drive/homedrive/internal/oldsuffix"
 )
 
 // Config holds the push syncer configuration.
@@ -26,6 +28,15 @@ type Config struct {
 	Retry     RetryConfig // Exponential backoff configuration.
 	DryRun    bool        // If true, log intended actions without executing.
 	LocalRoot string      // Root of the local sync directory.
+
+	// ConflictPolicy, Matcher, Retention and Auditor drive the push-side
+	// conflict resolution (issue #336), with the same meaning as the
+	// PullerConfig fields. Zero values mean newer_wins and the default
+	// ".old.<N>" format.
+	ConflictPolicy ConflictPolicy
+	Matcher        *oldsuffix.Matcher
+	Retention      RetentionPolicy
+	Auditor        *Auditor
 }
 
 // DefaultConfig returns a Config with PLAN.md defaults.
@@ -112,6 +123,12 @@ func New(
 ) *Syncer {
 	if cfg.Workers < 1 {
 		cfg.Workers = 2
+	}
+	if cfg.ConflictPolicy == "" {
+		cfg.ConflictPolicy = PolicyNewerWins
+	}
+	if cfg.Matcher == nil {
+		cfg.Matcher, _ = oldsuffix.New("") // never errors for the default format
 	}
 	s := &Syncer{
 		cfg:       cfg,
@@ -253,6 +270,9 @@ func (s *Syncer) handleEvent(ctx context.Context, ev Event) {
 	if blocked {
 		return // nothing was attempted: no journal change, no failure event
 	}
+	if errors.Is(err, errPushConflictHandled) {
+		return // resolved, journaled and reported by resolvePushConflict
+	}
 	elapsed := s.nowFn().Sub(start)
 	if errors.Is(err, ErrGoogleDocument) {
 		s.skipGoogleDoc(logger, ev, err)
@@ -285,6 +305,9 @@ func (s *Syncer) execEvent(ctx context.Context, ev Event) (*RemoteObject, error)
 		// ev.Path is relative to LocalRoot: upload the local file into
 		// the matching remote directory.
 		src := filepath.Join(s.cfg.LocalRoot, filepath.FromSlash(ev.Path))
+		if err := s.checkRemoteBeforePush(ctx, ev.Path); err != nil {
+			return nil, err
+		}
 		obj, err := s.remote.CopyFile(ctx, src, remoteDir(ev.Path))
 		if err != nil {
 			return nil, fmt.Errorf("copy file %q: %w", ev.Path, err)
