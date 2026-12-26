@@ -53,6 +53,23 @@ func IsRootMarker(relPath string) bool {
 	return first == RootMarker || first == RootMarker+".tmp"
 }
 
+// DownloadTempInfix marks the same-directory temporary file a download is
+// written to before it is renamed over the destination (issue #335). The
+// full name is ".<name>.homedrive-tmp-<random>".
+const DownloadTempInfix = ".homedrive-tmp-"
+
+// IsDownloadTemp reports whether relPath names a download temp file. Only
+// the last path element is tested: such a file is hidden (leading dot) and
+// carries DownloadTempInfix. It is local bookkeeping and never synced in
+// either direction.
+func IsDownloadTemp(relPath string) bool {
+	base := relPath
+	if i := strings.LastIndexByte(relPath, '/'); i >= 0 {
+		base = relPath[i+1:]
+	}
+	return strings.HasPrefix(base, ".") && strings.Contains(base, DownloadTempInfix)
+}
+
 // Excluded reports whether relPath matches any of the given doublestar glob
 // patterns. relPath must be forward-slash separated and relative to the
 // sync root; a leading slash is tolerated and stripped.
@@ -69,10 +86,10 @@ func IsRootMarker(relPath string) bool {
 //
 // Independently of patterns, a freedesktop.org Trash directory directly under
 // the sync root (see IsTrash) and the root marker (see RootMarker) are always
-// excluded (issues #155, #170).
+// excluded (issues #155, #170), as is any download temp file (issue #335).
 func Excluded(patterns []string, relPath string) bool {
 	relPath = strings.TrimPrefix(relPath, "/")
-	if IsTrash(relPath) || IsRootMarker(relPath) {
+	if IsTrash(relPath) || IsRootMarker(relPath) || IsDownloadTemp(relPath) {
 		return true
 	}
 

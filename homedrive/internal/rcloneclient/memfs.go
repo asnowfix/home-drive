@@ -3,6 +3,7 @@ package rcloneclient
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path"
@@ -45,6 +46,29 @@ type MemFS struct {
 	// dirs holds explicit folders seeded with SeedDir (issue #174); a
 	// folder also exists implicitly while a file lives under it.
 	dirs map[string]struct{}
+	// downloadReader, when set, wraps the content stream DownloadFile
+	// copies, so tests can inject a mid-stream failure (issue #335).
+	downloadReader func(remotePath string, r io.Reader) io.Reader
+	// verifyDownloads makes DownloadFile check the stream against the
+	// seeded Size and MD5, as RcloneFS does. Off by default: the synthetic
+	// content does not match the seeded sizes.
+	verifyDownloads bool
+}
+
+// SetDownloadReader installs a wrapper around the stream DownloadFile
+// copies, e.g. one that fails half-way. nil removes it.
+func (m *MemFS) SetDownloadReader(fn func(remotePath string, r io.Reader) io.Reader) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.downloadReader = fn
+}
+
+// SetVerifyDownloads makes DownloadFile verify the byte count and MD5
+// against the seeded object (MD5 must then be a real lowercase hex digest).
+func (m *MemFS) SetVerifyDownloads(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.verifyDownloads = on
 }
 
 // NewMemFS creates a new in-memory remote filesystem.
@@ -298,14 +322,19 @@ func (m *MemFS) DownloadFile(_ context.Context, remotePath, localPath string) er
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return fmt.Errorf("mkdirall for %q: %w", localPath, err)
 	}
-	content := []byte("content-of-" + remotePath)
-	if err := os.WriteFile(localPath, content, 0o644); err != nil {
-		return fmt.Errorf("write %q: %w", localPath, err)
+	var src io.Reader = strings.NewReader("content-of-" + remotePath)
+	spec := downloadSpec{size: -1, mtime: obj.ModTime}
+	m.mu.Lock()
+	hook, verify := m.downloadReader, m.verifyDownloads
+	m.mu.Unlock()
+	if hook != nil {
+		src = hook(remotePath, src)
 	}
-	if !obj.ModTime.IsZero() {
-		if err := os.Chtimes(localPath, obj.ModTime, obj.ModTime); err != nil {
-			return fmt.Errorf("chtimes %q: %w", localPath, err)
-		}
+	if verify {
+		spec.size, spec.md5 = obj.Size, obj.MD5
+	}
+	if err := atomicWrite(localPath, spec, src); err != nil {
+		return fmt.Errorf("download %q: %w", remotePath, err)
 	}
 	return nil
 }

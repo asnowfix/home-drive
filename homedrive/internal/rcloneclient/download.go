@@ -3,7 +3,6 @@ package rcloneclient
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -41,23 +40,31 @@ func (r *RcloneFS) DownloadFile(ctx context.Context, remotePath, localPath strin
 		return fmt.Errorf("rcloneclient: mkdirall for %q: %w", localPath, err)
 	}
 
-	f, err := os.Create(localPath)
-	if err != nil {
-		return fmt.Errorf("rcloneclient: create %q: %w", localPath, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if _, err := io.Copy(f, rc); err != nil {
+	spec := downloadSpec{size: obj.Size(), md5: remoteMD5(ctx, obj), mtime: obj.ModTime(ctx)}
+	if err := atomicWrite(localPath, spec, rc); err != nil {
 		return fmt.Errorf("rcloneclient: download %q: %w", localPath, err)
 	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("rcloneclient: close %q: %w", localPath, err)
-	}
-
-	mtime := obj.ModTime(ctx)
-	if err := os.Chtimes(localPath, mtime, mtime); err != nil {
-		r.log.Warn("failed to preserve mtime after download",
-			"path", localPath, "error", err)
-	}
 	return nil
+}
+
+// remoteMD5 returns the MD5 the backend advertises for obj, or "" when it
+// has none (or the lookup fails: the size check still applies). The hash
+// type is discovered through the Fs's own hash set so no rclone fs/hash
+// import is needed outside desktop code.
+func remoteMD5(ctx context.Context, obj rclonefs.Object) string {
+	f := obj.Fs()
+	if f == nil {
+		return ""
+	}
+	for _, t := range f.Hashes().Array() {
+		if t.String() != "md5" {
+			continue
+		}
+		sum, err := obj.Hash(ctx, t)
+		if err != nil {
+			return ""
+		}
+		return sum
+	}
+	return ""
 }

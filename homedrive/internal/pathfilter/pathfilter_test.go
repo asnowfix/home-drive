@@ -48,3 +48,25 @@ func TestExcluded_Cases(t *testing.T) {
 		})
 	}
 }
+
+func TestIsDownloadTemp_Cases(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{".a.txt.homedrive-tmp-123", true},
+		{"dir/sub/.a.txt.homedrive-tmp-abc", true},
+		{"a.txt", false},
+		{"homedrive-tmp-x", false},
+		{"a.homedrive-tmp-1", false}, // not hidden
+		{".homedrive-tmp-dir/file", false},
+	}
+	for _, tc := range tests {
+		if got := IsDownloadTemp(tc.path); got != tc.want {
+			t.Errorf("IsDownloadTemp(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+	if !Excluded(nil, "d/.a.txt.homedrive-tmp-1") {
+		t.Error("Excluded must always exclude download temp files")
+	}
+}
