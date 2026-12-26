@@ -93,6 +93,10 @@ func TestCtlDesktop_RealHandlers(t *testing.T) {
 	if err != nil || !strings.Contains(out, "pinned: /m/Photos") || !strings.Contains(out, "200 B of 800 B limit") {
 		t.Fatalf("pin out=%q err=%v", out, err)
 	}
+	out, err = runTop(t, "pin", "--runtime-dir", dir)
+	if err != nil || !strings.Contains(out, "200 B  /m/Photos") || !strings.Contains(out, "pinned total: 200 B of 800 B limit") {
+		t.Fatalf("pin list out=%q err=%v", out, err)
+	}
 	out, err = run("status", "/m/Photos/a.jpg", "/m/Other")
 	if err != nil || !strings.Contains(out, "inherited (from Photos)") || !strings.Contains(out, "pinned:   no") {
 		t.Fatalf("status out=%q err=%v", out, err)
