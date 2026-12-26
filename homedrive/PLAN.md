@@ -888,12 +888,27 @@ Each phase = one PR, reviewed before the next. Issues created via
 - Issue: `[homedrive] HA Discovery + state/event publishing`.
 
 ### Phase 10 — Quota handling (0.5d) [DONE]
-- [x] Periodic `Quota()` poll (every 5min).
-- [x] At `warn_pct`: MQTT warning event.
-- [x] At `stop_push_pct`: pause push workers, keep pull running, MQTT
-  `quota.exhausted` event, status reflects `quota_blocked`.
+- [x] Periodic `Quota()` poll (every 5min). The monitor (`internal/quota`)
+  has no loop of its own in the agent: `Agent.refreshQuota` (the status
+  loop's 5-minute quota refresh, also behind `quota_used_pct`) hands each
+  reading to `Monitor.Observe`, so Drive is asked once.
+- [x] At `warn_pct`: MQTT `quota.warning` event.
+- [x] At `stop_push_pct`: uploads paused through `syncer.QuotaGate` (the
+  `quota.PushController`): the push syncer drops events with no remote call
+  or journal change, and bisync leaves local-only, local-changed and conflict
+  entries for a later pass. Pull, bisync downloads and deletions keep
+  running. MQTT `quota.exhausted` event; `state` is `quota_blocked` in
+  `GET /status` and the status document.
 - [x] Resume pushes when quota drops below `stop_push_pct - 5%` (hysteresis).
-- Issue: `[homedrive] Quota-aware push throttling`.
+  Dropped events are not replayed: the next bisync pass (hourly, or
+  `ctl resync`) uploads them.
+- [x] An upload Drive refuses with 403 `storageQuotaExceeded`
+  (`rcloneclient.ErrQuotaExhausted`) is not retried and pauses pushes at
+  once (`Monitor.NoteExhausted`), without waiting for the next reading.
+  Pushes resume on the first reading below the hysteresis threshold.
+- `quota.warn_pct` / `quota.stop_push_pct` default to 90 / 99 when unset;
+  `dry_run` logs the transitions but never pauses.
+- Issue: `[homedrive] Quota-aware push throttling` (wired in #337).
 
 ### Phase 11 — Packaging systemd + sysctl + logrotate (0.5d) [DONE]
 - [x] `linux/homedrive@.service` templated.

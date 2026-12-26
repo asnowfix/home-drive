@@ -201,14 +201,19 @@ It does not change `local_root` or `remote` (requires a restart).
 
 ## Quota handling
 
-The rclone wrapper polls Drive quota every 5 minutes:
+The agent reads Drive quota every 5 minutes (the status loop's quota
+refresh, shared with `quota_used_pct`) and feeds it to the quota monitor
+(`internal/quota`):
 
 - At `warn_pct` (default 90%): MQTT `quota.warning` event published
 - At `stop_push_pct` (default 99%): push workers are paused, pull
   continues, MQTT `quota.exhausted` event, status becomes
   `quota_blocked`
 - Resume: pushes resume when quota drops below `stop_push_pct - 5%`
-  (hysteresis to prevent flapping)
+  (hysteresis to prevent flapping). Events dropped during the pause are
+  uploaded by the next bisync pass.
+- An upload refused by Drive with 403 `storageQuotaExceeded` is not
+  retried and pauses pushes at once, whatever the last reading said.
 
 ## HTTP control endpoint
 

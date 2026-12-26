@@ -143,7 +143,7 @@ Quota events include usage information:
 {
   "ts": "2026-04-28T15:00:00Z",
   "type": "quota.warning",
-  "used_pct": 91.5,
+  "used_percent": 91.5,
   "used_bytes": 14413619814,
   "total_bytes": 16106127360
 }

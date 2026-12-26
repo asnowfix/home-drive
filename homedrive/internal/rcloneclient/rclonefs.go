@@ -196,7 +196,7 @@ func (r *RcloneFS) CopyFile(ctx context.Context, src, dstDir string) (RemoteObje
 	// Rcat closes f.
 	dstObj, err := operations.Rcat(ctx, r.fsObj, dstRemote, f, info.ModTime(), nil)
 	if err != nil {
-		err = fmt.Errorf("rcloneclient: copy %q to %q: %w", src, dstRemote, classifyCopyErr(err))
+		err = fmt.Errorf("rcloneclient: copy %q to %q: %w", src, dstRemote, classifyQuotaErr(classifyCopyErr(err)))
 		if errors.Is(err, ErrGoogleDocument) {
 			return r.updateShadowedFile(ctx, src, dstRemote, err) // issue #331
 		}

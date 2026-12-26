@@ -152,6 +152,8 @@ func (a *Agent) Status(ctx context.Context) (httpctl.StatusInfo, error) {
 	rootBlock := a.localRootBlock()
 	if rootBlock != nil {
 		state = "root_blocked"
+	} else if a.quotaBlocked() {
+		state = homedrive.StateQuotaBlocked
 	}
 
 	return httpctl.StatusInfo{

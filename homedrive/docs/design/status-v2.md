@@ -26,8 +26,8 @@ Goals:
 Non-goals:
 - HA Discovery wiring. `discovery.go` exists but is unwired. Its per-field state topics would
   need `value_template`s over the v2 JSON. That goes in a follow-up issue.
-- Wiring the quota manager (`internal/quota`, never imported by `cmd/`). As a result,
-  `quota.warning` / `quota.exhausted` and the `quota_blocked` state stay unpublished.
+- Wiring the quota manager (`internal/quota`). Done later in #337: `quota.warning` /
+  `quota.exhausted` events and the `quota_blocked` state are published.
 - A v2 document over HTTP. `GET /status` keeps its v1 shape. Its zeroed fields get real values.
 - Per-path history, Prometheus histograms, and any MQTT subscription (for example remote pause).
 
@@ -207,7 +207,7 @@ alerting, **N** = nice to have and safe to cut.
 | `ts` | timestamp | When this document was built | A |
 | `publish_interval_s` | int, s | **Always present and > 0** (a zero or unset `mqtt.publish_interval` publishes as 30). So consumers derive staleness instead of hard-coding it. | A |
 | `version` | string | Binary version (ldflags) | P |
-| `state` | enum string | `starting`, `running`, `paused`, `root_blocked` (2.1: local_root is missing or not the synced tree, so pull, push and bisync are paused; see `guards.local_root`), `error`. Future values (for example `quota_blocked`) may appear; see §7. | A |
+| `state` | enum string | `starting`, `running`, `paused`, `root_blocked` (2.1: local_root is missing or not the synced tree, so pull, push and bisync are paused; see `guards.local_root`), `error`, `quota_blocked` (added by #337 without a schema bump: pushes are paused because Drive storage reached `quota.stop_push_pct`, or an upload was refused for quota; pull continues; clears by itself once usage drops 5 points below the threshold). Future values may appear; see §7. | A |
 | `started_at` | timestamp | Start of this process | A |
 | `uptime_s` | int, s | `ts - started_at`. Redundant, kept for display. | N |
 | `dry_run` | bool | Live value after `/reload` | P |
