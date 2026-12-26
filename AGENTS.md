@@ -172,9 +172,10 @@ Two tag shapes, both live under the same `homedrive/v*` glob:
   shape. Check `git tag --sort=-creatordate | grep homedrive` for the
   current highest tag before picking the next one.
 
-Sequence: merge the PR first (squash, matching this repo's convention —
-`gh pr merge --squash`), **then** tag the resulting commit on `main` — not
-the feature branch tip:
+Sequence: merge the PR first, with a merge commit (`gh pr merge <n> --merge`;
+never squash or rebase, so history is not rewritten; maintainer decision
+2026-12-25, earlier PRs stay squashed), **then** tag the resulting merge
+commit on `main` — not the feature branch tip:
 
 ```bash
 git fetch origin main --tags
